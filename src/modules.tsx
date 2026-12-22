@@ -10,7 +10,7 @@ import { api, type ApiResponse } from "./api";
 import {
   CodeEditor, Confirm, Field, GenerateBar, LANGUAGES, Markdown, Modal, Notice, STARTERS,
   SourceTag, btnGhost, btnPrimary, btnSmall, download, fmtDate, fmtDateTime, inputCls,
-  parsePayload, type ExamPayload, type ExercisesPayload, type GenOptions, type MindNode,
+  parsePayload, uiLanguage, type ExamPayload, type ExercisesPayload, type GenOptions, type MindNode,
   type MindmapPayload, type QuizPayload, type SummaryPayload,
 } from "./lib";
 
@@ -39,7 +39,7 @@ function useGenerate(props: ModuleProps, type: string, extra?: () => Record<stri
     mutationFn: (opts: GenOptions) =>
       api.generate({
         courseId: props.course.id, weekId: opts.weekId, materialId: opts.materialId,
-        scope: opts.scope, type: type as never, count: opts.count, difficulty: opts.difficulty,
+        scope: opts.scope, type: type as never, count: opts.count, difficulty: opts.difficulty, uiLanguage: opts.uiLanguage,
         language: "", examFormat: "", forceRefresh: opts.forceRefresh, ...(extra?.() ?? {}),
       }),
     onSuccess: (r) => {
@@ -124,7 +124,7 @@ export function SummaryModule(props: ModuleProps) {
   return (
     <div className="space-y-4">
       <GenerateBar label="Tạo tóm tắt từ tài liệu" weeks={props.weeks} materials={props.materials}
-        defaultCount={10} showDifficulty={false} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
+        defaultCount={2} quantityMode="length" showDifficulty={false} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
       <ItemPicker items={list} selectedId={current?.id ?? null} onSelect={setSelectedId} onDelete={(id) => del.mutate(id)} />
       {!payload && <p className="text-[var(--dim)]">{emptyHint("tóm tắt")}</p>}
       {payload && current && (
@@ -389,8 +389,9 @@ export function MindmapModule(props: ModuleProps) {
           </button>
         ))}
       </div>
-      <GenerateBar label={kind === "mindmap" ? "Tạo mindmap từ tài liệu" : "Tạo bản đồ khái niệm từ tài liệu"}
-        weeks={props.weeks} materials={props.materials} defaultCount={28} showDifficulty={false}
+      <GenerateBar key={kind} label={kind === "mindmap" ? "Tạo mindmap từ tài liệu" : "Tạo bản đồ khái niệm từ tài liệu"}
+        weeks={props.weeks} materials={props.materials} defaultCount={8} showDifficulty={false}
+        countLabel={kind === "mindmap" ? "Nhánh chính" : "Chủ đề chính"} minCount={4} maxCount={12}
         pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
       <ItemPicker items={list} selectedId={current?.id ?? null} onSelect={setSelectedId} onDelete={(id) => del.mutate(id)} />
       {!payload && <p className="text-[var(--dim)]">{emptyHint(kind === "mindmap" ? "mindmap" : "bản đồ khái niệm")}</p>}
@@ -495,7 +496,7 @@ export function FlashcardsModule(props: ModuleProps) {
   return (
     <div className="space-y-4">
       <GenerateBar label="Tạo flashcard từ tài liệu" weeks={props.weeks} materials={props.materials}
-        defaultCount={20} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
+        defaultCount={20} countLabel="Số thẻ" minCount={3} maxCount={60} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[13px] font-bold">
           {cards.length} thẻ · {due.length} đến hạn ôn
@@ -694,7 +695,7 @@ export function QuizModule(props: ModuleProps) {
   return (
     <div className="space-y-4">
       <GenerateBar label="Tạo quiz từ tài liệu" weeks={props.weeks} materials={props.materials}
-        defaultCount={10} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
+        defaultCount={10} countLabel="Số câu" minCount={3} maxCount={40} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
       <ItemPicker items={list} selectedId={current?.id ?? null}
         onSelect={(id) => { setSelectedId(id); setAnswers({}); setSubmitted(false); }}
         onDelete={(id) => del.mutate(id)} />
@@ -879,7 +880,7 @@ export function ExercisesModule(props: ModuleProps) {
   return (
     <div className="space-y-4">
       <GenerateBar label="Tạo bài tập từ tài liệu" weeks={props.weeks} materials={props.materials}
-        defaultCount={6} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
+        defaultCount={6} countLabel="Số bài" minCount={1} maxCount={20} pending={gen.isPending} onGenerate={(o) => gen.mutate(o)} />
       <div className="flex flex-wrap items-center gap-2">
         <ItemPicker items={list} selectedId={current?.id ?? null}
           onSelect={(id) => { setSelectedId(id); setOpenIdx(null); }} onDelete={(id) => del.mutate(id)} />
@@ -1037,7 +1038,7 @@ export function ExamModule(props: ModuleProps) {
   });
 
   const feynman = useMutation({
-    mutationFn: () => api.feynman({ courseId: props.course.id, topic: feynmanTopic, explanation: feynmanText }),
+    mutationFn: () => api.feynman({ courseId: props.course.id, topic: feynmanTopic, explanation: feynmanText, uiLanguage: uiLanguage() }),
     onSuccess: (r) => setFeynmanOut(r),
     onError: (e) => props.notify(e instanceof Error ? e.message : "Đối chiếu Feynman thất bại", true),
   });
@@ -1094,7 +1095,7 @@ export function ExamModule(props: ModuleProps) {
     <div className="space-y-6">
       <section className="space-y-4">
         <GenerateBar label="Tạo đề luyện thi từ tài liệu" weeks={props.weeks} materials={props.materials}
-          defaultCount={20} pending={genExam.isPending} onGenerate={(o) => genExam.mutate(o)} />
+          defaultCount={20} countLabel="Số câu" minCount={5} maxCount={60} pending={genExam.isPending} onGenerate={(o) => genExam.mutate(o)} />
         <ItemPicker items={list} selectedId={current?.id ?? null}
           onSelect={(id) => { setSelectedId(id); setAnswers({}); setSubmitted(false); setStartedAt(null); setRemain(null); }}
           onDelete={(id) => del.mutate(id)} />
@@ -1406,7 +1407,7 @@ export function QaModule(props: ModuleProps) {
   const qaQ = useQuery({ queryKey: ["qa", props.course.id], queryFn: () => api.listQa({ courseId: props.course.id }) });
   const [question, setQuestion] = useState("");
   const ask = useMutation({
-    mutationFn: () => api.askQuestion({ courseId: props.course.id, question: question.trim() }),
+    mutationFn: () => api.askQuestion({ courseId: props.course.id, question: question.trim(), uiLanguage: uiLanguage() }),
     onSuccess: () => { setQuestion(""); qc.invalidateQueries({ queryKey: ["qa", props.course.id] }); },
     onError: (e) => props.notify(e instanceof Error ? e.message : "Hỏi đáp thất bại", true),
   });

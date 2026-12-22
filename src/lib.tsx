@@ -235,6 +235,10 @@ export function SourceTag({ source }: { source: string }) {
 
 /* ---------- generate bar ---------- */
 
+export const uiLanguage = (): "vi" | "en" => {
+  try { return localStorage.getItem("studyapp-lang") === "en" ? "en" : "vi"; } catch { return "vi"; }
+};
+
 export type GenOptions = {
   scope: "material" | "week" | "course";
   weekId: number | null;
@@ -242,10 +246,12 @@ export type GenOptions = {
   count: number;
   difficulty: "easy" | "medium" | "hard";
   forceRefresh: boolean;
+  uiLanguage: "vi" | "en";
 };
 
 export function GenerateBar({
   label, weeks, materials, defaultCount = 12, showCount = true, showDifficulty = true,
+  countLabel = "Số lượng", minCount = 1, maxCount = 60, quantityMode = "count",
   pending, onGenerate,
 }: {
   label: string;
@@ -254,13 +260,33 @@ export function GenerateBar({
   defaultCount?: number;
   showCount?: boolean;
   showDifficulty?: boolean;
+  countLabel?: string;
+  minCount?: number;
+  maxCount?: number;
+  quantityMode?: "count" | "length";
   pending: boolean;
   onGenerate: (opts: GenOptions) => void;
 }) {
   const [scope, setScope] = useState<GenOptions["scope"]>("course");
   const [weekId, setWeekId] = useState<number | null>(weeks[0]?.id ?? null);
   const [materialId, setMaterialId] = useState<number | null>(materials[0]?.id ?? null);
-  const [count, setCount] = useState(defaultCount);
+  // Giữ dạng chữ khi đang gõ: không clamp từng phím (bản cũ ép tối thiểu
+  // ngay khi xóa/gõ "1" nên không sửa số được). Chỉ chuẩn hóa khi rời ô
+  // hoặc bấm tạo.
+  const [countText, setCountText] = useState(String(defaultCount));
+  const [countError, setCountError] = useState("");
+  const normalizeCount = (): number | null => {
+    if (quantityMode === "length") return Math.min(3, Math.max(1, Number(countText) || 2));
+    const raw = countText.trim();
+    if (!/^\d+$/.test(raw)) {
+      setCountError(`Nhập ${countLabel.toLowerCase()} từ ${minCount} đến ${maxCount}.`);
+      return null;
+    }
+    const value = Math.min(maxCount, Math.max(minCount, Number(raw)));
+    setCountText(String(value));
+    setCountError(value !== Number(raw) ? `${countLabel} được chỉnh về ${value} (giới hạn ${minCount}–${maxCount}).` : "");
+    return value;
+  };
   const [difficulty, setDifficulty] = useState<GenOptions["difficulty"]>("medium");
   const [forceRefresh, setForceRefresh] = useState(false);
   const aiQ = useQuery({ queryKey: ["ai-settings"], queryFn: () => api.getAiSettings({}) });
@@ -299,11 +325,26 @@ export function GenerateBar({
             </Field>
           </div>
         )}
-        {showCount && (
-          <div className="w-24">
-            <Field label="Số lượng">
-              <input {...FIELDS.generate.count} aria-label="Số lượng" className={inputCls} value={count}
-                onChange={(e) => setCount(Math.max(3, Math.min(60, Number(e.target.value) || 3)))} />
+        {showCount && quantityMode === "length" && (
+          <div className="w-36">
+            <Field label="Độ dài">
+              <select aria-label="Độ dài tóm tắt" className={inputCls} value={countText}
+                onChange={(e) => setCountText(e.target.value)}>
+                <option value="1">Ngắn</option>
+                <option value="2">Vừa</option>
+                <option value="3">Chi tiết</option>
+              </select>
+            </Field>
+          </div>
+        )}
+        {showCount && quantityMode === "count" && (
+          <div className="w-28">
+            <Field label={countLabel}>
+              <input type="text" inputMode="numeric" pattern="[0-9]*" aria-label={countLabel}
+                title={`${countLabel}: ${minCount}–${maxCount}`} className={inputCls} value={countText}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => { setCountText(e.target.value.replace(/[^0-9]/g, "").slice(0, 3)); setCountError(""); }}
+                onBlur={() => { if (countText.trim()) normalizeCount(); }} />
             </Field>
           </div>
         )}
@@ -322,20 +363,21 @@ export function GenerateBar({
           type="button"
           className={btnPrimary}
           disabled={pending || (scope === "week" && !weekId) || (scope === "material" && !materialId)}
-          onClick={() => onGenerate({ scope, weekId, materialId, count, difficulty, forceRefresh })}
+          onClick={() => { const count = normalizeCount(); if (count !== null) onGenerate({ scope, weekId, materialId, count, difficulty, forceRefresh, uiLanguage: uiLanguage() }); }}
         >
           {pending ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
           {pending ? "Đang tạo…" : label}
         </button>
       </div>
+      {countError && <p role="alert" className="mt-2 text-sm font-medium text-[var(--accent)]">{countError}</p>}
       <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--dim)]">
           AI: {aiLabel}
         </span>
         <label className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-[var(--dim)]">
-          <input type="checkbox" aria-label="Tạo mới, bỏ cache" className="h-4 w-4 accent-[#c1272d]" checked={forceRefresh}
+          <input type="checkbox" aria-label="Tạo lại từ đầu" className="h-4 w-4 accent-[#c1272d]" checked={forceRefresh}
             onChange={(e) => setForceRefresh(e.target.checked)} />
-          Tạo mới (bỏ cache)
+          Tạo lại từ đầu
         </label>
       </div>
       {pending && <p className="mt-2 font-mono text-sm text-[var(--accent)]">Đang đọc tài liệu bằng {aiLabel}, chờ khoảng 10–60 giây…</p>}

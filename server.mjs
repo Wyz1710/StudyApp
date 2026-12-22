@@ -30,7 +30,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.2";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.3";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -347,11 +347,31 @@ function geminiThinkingConfig(model, level = "low") {
   return null;
 }
 
+// Ngữ nghĩa "count" theo module: flashcard=số thẻ, quiz/exam=số câu,
+// exercises=số bài, mindmap/conceptmap=số nhánh/chủ đề chính của MỘT sơ đồ,
+// summary=độ dài 1 Ngắn/2 Vừa/3 Chi tiết của MỘT bản tóm tắt, cheatsheet=1 bản.
+const GEN_COUNT_RANGES = {
+  summary: [1, 3, 2], mindmap: [4, 12, 8], conceptmap: [4, 12, 8],
+  flashcards: [3, 60, 20], quiz: [3, 40, 10], exercises: [1, 20, 6],
+  exam: [5, 60, 20], cheatsheet: [1, 1, 1],
+};
+function normalizeGenCount(type, raw) {
+  const [min, max, def] = GEN_COUNT_RANGES[type] ?? [1, 60, 12];
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, n)) : def;
+}
+const SUMMARY_LEVELS = {
+  1: { label: "ngắn", sections: 6, bullets: 5, glossary: 12 },
+  2: { label: "vừa", sections: 10, bullets: 8, glossary: 20 },
+  3: { label: "chi tiết", sections: 14, bullets: 12, glossary: 30 },
+};
+
 function geminiMaxOutputTokens(kind, count) {
   const n = Math.min(60, Math.max(1, Math.floor(Number(count)) || 12));
   const byKind = {
-    test: 1024, ocr: 8192, qa: 8192, feynman: 8192, summary: 16384,
-    mindmap: 16384, conceptmap: 16384, cheatsheet: 12288,
+    test: 1024, ocr: 8192, qa: 8192, feynman: 8192,
+    summary: [8192, 12288, 16384][Math.min(3, Math.max(1, n)) - 1],
+    mindmap: 6144 + n * 900, conceptmap: 6144 + n * 900, cheatsheet: 12288,
     flashcards: Math.min(32768, 4096 + n * 700),
     quiz: Math.min(32768, 4096 + n * 900),
     exercises: Math.min(49152, 6144 + n * 2600),
@@ -1112,13 +1132,17 @@ function buildCorpus(mats, cap = CORPUS_CAP) {
   return { corpus: parts.join("\n\n---\n\n").slice(0, cap + 4000), totalChars, usedNames: usable.map((m) => m.name) };
 }
 
-function basePrompt(courseName, depth, corpus) {
+function basePrompt(courseName, depth, corpus, uiLanguage = "vi") {
   const depthRule =
     depth === "faithful" ? "Bám sát tài liệu tuyệt đối, không thêm kiến thức ngoài."
     : depth === "expanded" ? "Giải thích mở rộng cho hiểu sâu, vẫn ghi nguồn phần lấy từ tài liệu."
     : "Tách rõ phần từ tài liệu (kèm nguồn) và giải thích thêm.";
-  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. Viết tiếng Việt dễ hiểu, giữ thuật ngữ Anh gốc kèm dịch Việt ở lần nhắc đầu. ${depthRule} Mỗi mục gắn nguồn đúng "tên file · trang N" từ marker [Nguồn: ...]; không bịa nguồn/nội dung; ý ngoài tài liệu phải ghi rõ là giải thích thêm. CHỈ giữ ý thi được: bỏ mở bài/kết bài, câu chuyển đoạn, lặp ý, dẫn dắt; mỗi trường càng ngắn càng tốt mà vẫn đủ ý.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
+  const langRule = uiLanguage === "en"
+    ? "Write EVERYTHING in English (titles, explanations, questions, answers, glossary notes). Keep technical terms as in the materials. Source labels keep the file name; write page as \"p. N\"."
+    : "Viết tiếng Việt dễ hiểu, giữ thuật ngữ Anh gốc kèm dịch Việt ở lần nhắc đầu.";
+  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. ${langRule} ${depthRule} Mỗi mục gắn nguồn đúng "tên file · trang N" từ marker [Nguồn: ...]; không bịa nguồn/nội dung; ý ngoài tài liệu phải ghi rõ là giải thích thêm. CHỈ giữ ý thi được: bỏ mở bài/kết bài, câu chuyển đoạn, lặp ý, dẫn dắt; mỗi trường càng ngắn càng tốt mà vẫn đủ ý.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
 }
+const uiLangOf = (args) => (args?.uiLanguage === "en" ? "en" : "vi");
 
 // Chia TOÀN BỘ tài liệu thành chunk để chạy song song — phủ 100%, không bỏ
 // đoạn nào: đóng gói theo trang, trang quá dài thì cắt tại ranh giới ký tự
@@ -1199,7 +1223,7 @@ const GEN_LABEL = {
 /* ---- Hậu kiểm nội dung generate: cắt thừa, khử trùng, loại mục hỏng ----
    Rẻ (không gọi AI lại): chuẩn hóa text, so trùng gần đúng bằng Jaccard
    trên tập từ, giới hạn độ dài từng trường, kiểm tra tính hợp lệ. */
-const GEN_QUALITY_VERSION = "q2-concise";
+const GEN_QUALITY_VERSION = "q3-quantity";
 const cleanStr = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 const normKey = (v) => cleanStr(v).toLowerCase()
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d")
@@ -1319,11 +1343,11 @@ function cleanPayload(type, payload, count) {
           termVi: capText(x.termVi, 80), fromDoc: capText(x.fromDoc, 750),
           extra: capText(x.extra, 480), example: capText(x.example, 320),
           pitfalls: capText(x.pitfalls, 320), source: cleanStr(x.source) })),
-        (x) => `${x.concept} ${x.termEn ?? ""}`).slice(0, Math.max(count, 14));
+        (x) => `${x.concept} ${x.termEn ?? ""}`).slice(0, (SUMMARY_LEVELS[normalizeGenCount("summary", count)]).sections);
       const glossary = dedupeNear((payload.glossary ?? [])
         .filter((g) => cleanStr(g.en) && cleanStr(g.vi))
         .map((g) => ({ en: capText(g.en, 80), vi: capText(g.vi, 80), note: capText(g.note, 160) })),
-        (g) => g.en);
+        (g) => g.en).slice(0, (SUMMARY_LEVELS[normalizeGenCount("summary", count)]).glossary);
       return { ...payload, sections, glossary };
     }
     case "mindmap": case "conceptmap": {
@@ -1333,8 +1357,25 @@ function cleanPayload(type, payload, count) {
         label: capText(n.label, 64), detail: capText(n.detail, 260),
         source: cleanStr(n.source),
         parentId: n.parentId && ids.has(n.parentId) ? n.parentId : (n.id === "root" ? "" : "root") })),
-        (n) => `${n.parentId}|${n.label}`).slice(0, 90);
-      return { ...payload, nodes };
+        (n) => `${n.parentId}|${n.label}`);
+      // Một sơ đồ duy nhất với tối đa `count` nhánh chính (node cấp 1):
+      // giữ các nhánh đầu tiên và toàn bộ node con của chúng, bỏ nhánh thừa.
+      const branchLimit = normalizeGenCount(type, count);
+      const rootIds = new Set(nodes.filter((n) => !n.parentId || n.id === "root").map((n) => n.id));
+      const branches = nodes.filter((n) => !rootIds.has(n.id) && rootIds.has(n.parentId));
+      const keptBranches = new Set(branches.slice(0, branchLimit).map((n) => n.id));
+      const kept = new Set([...rootIds, ...keptBranches]);
+      // Chỉ mở rộng xuống từ nhánh được giữ — không kéo lại nhánh cấp 1 thừa
+      // (chúng cũng có parent là root).
+      let frontier = [...keptBranches];
+      while (frontier.length) {
+        const next = [];
+        for (const n of nodes) {
+          if (!kept.has(n.id) && frontier.includes(n.parentId)) { kept.add(n.id); next.push(n.id); }
+        }
+        frontier = next;
+      }
+      return { ...payload, nodes: nodes.filter((n) => kept.has(n.id)).slice(0, 90) };
     }
     case "cheatsheet": {
       const seen = new Set();
@@ -1404,23 +1445,26 @@ async function generateContent(args) {
       ? "Chưa có tài liệu nào trong phạm vi đã chọn. Hãy upload materials trước rồi bấm tạo."
       : `Tài liệu trong phạm vi này chỉ có ${totalChars} ký tự text trích xuất được — quá ít để tạo nội dung đáng tin. Kiểm tra trạng thái trích xuất của từng file, hoặc dán text thủ công.`);
   }
-  const baseFor = (corpusText) => basePrompt(course.name, course.depth, corpusText);
+  const uiLanguage = uiLangOf(args);
+  const baseFor = (corpusText) => basePrompt(course.name, course.depth, corpusText, uiLanguage);
   const base = baseFor(corpus);
   const diff = args.difficulty === "easy" ? "dễ, kiểm tra khái niệm cơ bản"
     : args.difficulty === "hard" ? "khó, vận dụng và phân tích như đề thi thật" : "trung bình, hiểu và vận dụng cơ bản";
   const lang = args.language || course.language;
   const fmt = args.examFormat || course.examFormat;
-  const count = Math.min(60, Math.max(1, Math.floor(Number(args.count ?? 12)) || 12));
+  const count = normalizeGenCount(args.type, args.count);
 
   const promptFor = (corpusText = corpus, countOverride = count, partNote = "") => { const base = baseFor(corpusText); const count = countOverride;
     switch (args.type) {
-      case "summary":
-        return `${base}\n\nNhiệm vụ: tóm tắt GỌN để ôn thi. shortMarkdown: gạch đầu dòng ý chính theo thứ tự tài liệu, mỗi dòng 1 ý ngắn, không câu chuyển đoạn. sections: ${Math.min(count, 14)} khái niệm quan trọng nhất theo cấu trúc ý chính -> chi tiết thi được; fromDoc 2-4 câu ngắn từ tài liệu, extra tối đa 2 câu (chỉ khi thật cần, ghi rõ là giải thích thêm), example 1 dòng, pitfalls 1 dòng bẫy hay gặp. Bỏ chi tiết phụ không thi được, không lặp ý giữa các section. glossary: thuật ngữ Anh-Việt trong tài liệu, note tối đa 1 cụm ngắn.`;
+      case "summary": {
+        const lv = SUMMARY_LEVELS[normalizeGenCount("summary", count)];
+        return `${base}\n\nNhiệm vụ: tạo MỘT bản tóm tắt độ dài ${lv.label} để ôn thi. shortMarkdown: tối đa ${lv.bullets} gạch đầu dòng ý chính theo thứ tự tài liệu, mỗi dòng 1 ý ngắn, không câu chuyển đoạn. sections: tối đa ${lv.sections} khái niệm quan trọng nhất theo cấu trúc ý chính -> chi tiết thi được; fromDoc 2-4 câu ngắn từ tài liệu, extra tối đa 2 câu (chỉ khi thật cần, ghi rõ là giải thích thêm), example 1 dòng, pitfalls 1 dòng bẫy hay gặp. Bỏ chi tiết phụ không thi được, không lặp ý giữa các section. glossary: tối đa ${lv.glossary} thuật ngữ Anh-Việt trong tài liệu, note tối đa 1 cụm ngắn.`;
+      }
       case "mindmap": case "conceptmap": {
         const extra = args.type === "conceptmap"
           ? "Đây là BẢN ĐỒ KHÁI NIỆM nối các tuần/chương: node cấp 1 là các tuần/chủ đề lớn, thể hiện khái niệm nào là nền của khái niệm nào qua cấu trúc cây và detail ghi rõ quan hệ."
           : "Đây là MINDMAP của phạm vi đã chọn: node gốc là chủ đề chính, tối đa 4 cấp.";
-        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tổng ${Math.min(Math.max(count, 12), 45)} node, phân cấp logic chủ đề -> nhánh -> ý. Label cực ngắn (tối đa 6 từ, giữ thuật ngữ Anh), detail tối đa 1 câu tiếng Việt kèm nguồn; bỏ node lá thừa/trùng ý, mỗi ý chỉ xuất hiện 1 lần.`;
+        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tạo MỘT sơ đồ duy nhất với đúng ${count} ${args.type === "mindmap" ? "nhánh chính" : "chủ đề chính"} (node cấp 1 trực tiếp dưới node gốc), mỗi nhánh 2-5 node con, tổng tối đa ${count * 6 + 1} node, phân cấp logic chủ đề -> nhánh -> ý. Label cực ngắn (tối đa 6 từ, giữ thuật ngữ Anh), detail tối đa 1 câu tiếng Việt kèm nguồn; bỏ node lá thừa/trùng ý, mỗi ý chỉ xuất hiện 1 lần.`;
       }
       case "flashcards":
         return `${base}\n\nNhiệm vụ: tạo ${count} flashcard độ khó ${diff}, phủ đều các phần tài liệu. Mỗi thẻ đúng 1 ý. Trộn definition, cloze (chỗ trống ___ đúng thuật ngữ cốt lõi), qa, output (đoán output code ngắn nếu có code). Mặt trước là câu hỏi gợi nhớ, KHÔNG lộ đáp án, không lặp nguyên câu trong tài liệu. Mặt sau 1-2 câu cốt lõi, không lặp lại câu hỏi, ví dụ chỉ khi thật cần và gói trong 1 cụm ngắn. Không thẻ trùng/gần trùng ý.`;
@@ -1453,7 +1497,7 @@ async function generateContent(args) {
     : providerModelOf(settings.provider);
   const providerKey = `${settings.provider}:${effectiveModel}:speed=${settings.speedPriority ? 1 : 0}`;
   const cacheKey = hashText([GEN_QUALITY_VERSION, args.courseId, args.scope, args.weekId ?? "", args.materialId ?? "",
-    args.type, count, args.difficulty, lang, fmt, course.depth, providerKey, hashText(corpus)].join("|"));
+    args.type, count, args.difficulty, lang, fmt, course.depth, uiLanguage, providerKey, hashText(corpus)].join("|"));
 
   let payload = null;
   let providerLabel = providerLabelOf(settings.provider);
@@ -1481,7 +1525,10 @@ async function generateContent(args) {
     if (chunks.length > 1) {
       // Song song phủ đủ 100% tài liệu; concurrency theo provider, tự giảm
       // khi bị rate-limit (429) thay vì dồn request gây lỗi dây chuyền.
-      const perChunk = Math.max(2, Math.ceil(count / chunks.length) + 1);
+      const perChunk = args.type === "summary" || args.type === "cheatsheet" ? count
+        : ["mindmap", "conceptmap"].includes(args.type)
+          ? Math.max(2, Math.ceil(count / chunks.length))
+          : Math.max(2, Math.ceil(count / chunks.length) + 1);
       let done = 0;
       let itemsDone = 0;
       let limit = profile.concurrency;
@@ -1502,7 +1549,7 @@ async function generateContent(args) {
           if (nextIdx >= chunks.length) break;
           const i = nextIdx++;
           activeWorkers++;
-          const chunkKey = hashText([GEN_QUALITY_VERSION, "chunk", args.type, perChunk, args.difficulty, lang, fmt,
+          const chunkKey = hashText([GEN_QUALITY_VERSION, "chunk", args.type, perChunk, args.difficulty, lang, fmt, uiLanguage,
             course.depth, providerKey, hashText(chunks[i].corpus)].join("|"));
           const cachedChunk = !args.forceRefresh
             ? db.genCache.find((c) => c.cacheKey === chunkKey) : null;
@@ -1512,7 +1559,7 @@ async function generateContent(args) {
           } else {
             results[i] = await aiComplete(
               promptWithPart(chunks[i].corpus, perChunk,
-                `Đây là phần ${i + 1}/${chunks.length} của tài liệu (các phần khác đang được xử lý song song). Chỉ tạo nội dung từ phần tài liệu này, đúng ${perChunk} mục nếu loại nội dung có số lượng.`),
+                `Đây là phần ${i + 1}/${chunks.length} của tài liệu (các phần khác đang được xử lý song song). Chỉ tạo nội dung từ phần tài liệu này${["flashcards", "quiz", "exercises", "exam"].includes(args.type) ? `, đúng ${perChunk} mục` : ["mindmap", "conceptmap"].includes(args.type) ? `, tối đa ${perChunk} nhánh chính` : ""}.`),
               jsonSchema, [], { ...aiOpts, count: perChunk,
                 onRateLimit: () => { limit = Math.max(1, limit - 1); },
                 maxOutputTokens: geminiMaxOutputTokens(args.type, perChunk) });
@@ -1573,10 +1620,12 @@ async function generateContent(args) {
   switch (args.type) {
     case "summary":
       return { id: save(titleOf(`Tóm tắt · ${label}`)), added: arrLen("sections"),
-        message: `Đã tạo tóm tắt ${arrLen("sections")} khái niệm từ ${usedNames.length} file bằng ${providerLabel}.${note}` };
+        message: `Đã tạo 1 bản tóm tắt (${SUMMARY_LEVELS[count].label}, ${arrLen("sections")} khái niệm) từ ${usedNames.length} file bằng ${providerLabel}.${note}` };
     case "mindmap": case "conceptmap":
+      const rootNode = (payload.nodes ?? []).find((n) => !n.parentId);
+      const branchCount = (payload.nodes ?? []).filter((n) => rootNode && n.parentId === rootNode.id).length;
       return { id: save(titleOf(`${GEN_LABEL[args.type]} · ${label}`)), added: arrLen("nodes"),
-        message: `Đã tạo ${GEN_LABEL[args.type].toLowerCase()} ${arrLen("nodes")} node bằng ${providerLabel}.${note}` };
+        message: `Đã tạo 1 ${GEN_LABEL[args.type].toLowerCase()} (${branchCount} nhánh chính, ${arrLen("nodes")} node) bằng ${providerLabel}.${note}` };
     case "flashcards": {
       const cards = payload.cards ?? [];
       const seen = new Set(db.flashcards.filter((c) => c.courseId === args.courseId)
@@ -2369,12 +2418,14 @@ const actions = {
     let answer;
     let providerLabel = "";
     if (!hits.length) {
-      answer = "Tài liệu của môn này chưa chứa đoạn nào liên quan trực tiếp tới câu hỏi (hoặc chưa upload/trích xuất được tài liệu). Hãy kiểm tra lại materials, hoặc hỏi bằng thuật ngữ tiếng Anh xuất hiện trong slide.";
+      answer = uiLangOf(args) === "en"
+        ? "This subject's materials do not contain a passage directly related to your question (or no material has been uploaded/extracted yet). Check the materials, or ask using the English terms from the slides."
+        : "Tài liệu của môn này chưa chứa đoạn nào liên quan trực tiếp tới câu hỏi (hoặc chưa upload/trích xuất được tài liệu). Hãy kiểm tra lại materials, hoặc hỏi bằng thuật ngữ tiếng Anh xuất hiện trong slide.";
     } else {
       const course = find("courses", args.courseId);
       const out = await aiComplete(
         [
-          `Bạn là gia sư môn "${course?.name ?? ""}". Trả lời THẲNG vào câu hỏi bằng tiếng Việt dễ hiểu, giữ thuật ngữ Anh kèm dịch lần đầu, CHỈ dựa trên đoạn tài liệu dưới đây; không mở bài/kết bài, không lặp câu hỏi. Ý chính trước, gạch đầu dòng ngắn nếu nhiều ý. Trích nguồn đúng nhãn [Nguồn: ...] sau mỗi ý. Tài liệu không đủ thì nói rõ phần thiếu, kiến thức bổ sung tách dưới tiêu đề "Giải thích thêm (ngoài tài liệu)".`,
+          uiLangOf(args) === "en" ? `You are the tutor for "${course?.name ?? ""}". Answer the question directly in clear English, ONLY from the material passages below; no intro/outro, no repeating the question. Main point first, short bullets if needed. Cite the exact [Nguồn: ...] label after each point. If the material is insufficient, say what is missing and put extra knowledge under "Extra explanation (outside the materials)".` : `Bạn là gia sư môn "${course?.name ?? ""}". Trả lời THẲNG vào câu hỏi bằng tiếng Việt dễ hiểu, giữ thuật ngữ Anh kèm dịch lần đầu, CHỈ dựa trên đoạn tài liệu dưới đây; không mở bài/kết bài, không lặp câu hỏi. Ý chính trước, gạch đầu dòng ngắn nếu nhiều ý. Trích nguồn đúng nhãn [Nguồn: ...] sau mỗi ý. Tài liệu không đủ thì nói rõ phần thiếu, kiến thức bổ sung tách dưới tiêu đề "Giải thích thêm (ngoài tài liệu)".`,
           `\nCâu hỏi: ${question}`,
           `\nCác đoạn liên quan:\n${hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")}`,
         ].join("\n"),
@@ -2382,7 +2433,7 @@ const actions = {
         { kind: "qa", thinkingLevel: "low", maxOutputTokens: geminiMaxOutputTokens("qa") },
       );
       providerLabel = out.label;
-      answer = `${out.data.answer}\n\n— Trả lời bằng ${out.label}${fallbackNote(out)}`;
+      answer = `${out.data.answer}\n\n— ${uiLangOf(args) === "en" ? "Answered by" : "Trả lời bằng"} ${out.label}${fallbackNote(out)}`;
     }
     const sources = hits.map((h) => ({ source: h.source, excerpt: h.text.slice(0, 500) }));
     const row = { id: nextId("qa"), courseId: args.courseId, question, answer,
@@ -2411,7 +2462,7 @@ const actions = {
     const out = await aiComplete(
       [
         `Sinh viên đang dùng kỹ thuật Feynman: tự giảng lại chủ đề "${args.topic}". Đối chiếu bài giảng của sinh viên với tài liệu môn học dưới đây.`,
-        `covered: ý đã nói đúng, mỗi ý 1 cụm ngắn. missing: ý quan trọng chưa nhắc, why tối đa 1 câu + nguồn. misconceptions: chỗ sai/mơ hồ, chỉ rõ sai ở đâu và đúng là gì, mỗi mục 1-2 câu. verdict: tối đa 2 câu thẳng thắn + phần cần ôn lại. Không khen/dẫn dắt thừa. Chỉ dựa trên tài liệu; tài liệu không đề cập chủ đề thì nói rõ trong verdict.`,
+        uiLangOf(args) === "en" ? `Reply entirely in English. covered: points explained correctly, one short phrase each. missing: important points not mentioned, why in at most 1 sentence + source. misconceptions: wrong/unclear points, say what is wrong and what is correct, 1-2 sentences each. verdict: at most 2 direct sentences + what to review. No filler praise. Base everything only on the materials; if they do not cover the topic, say so in the verdict.` : `covered: ý đã nói đúng, mỗi ý 1 cụm ngắn. missing: ý quan trọng chưa nhắc, why tối đa 1 câu + nguồn. misconceptions: chỗ sai/mơ hồ, chỉ rõ sai ở đâu và đúng là gì, mỗi mục 1-2 câu. verdict: tối đa 2 câu thẳng thắn + phần cần ôn lại. Không khen/dẫn dắt thừa. Chỉ dựa trên tài liệu; tài liệu không đề cập chủ đề thì nói rõ trong verdict.`,
         `\nBài giảng của sinh viên:\n${args.explanation}`,
         `\nTài liệu:\n${context}`,
       ].join("\n"),
