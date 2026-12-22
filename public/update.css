@@ -1,0 +1,53 @@
+/* Tự cập nhật — cùng concept sổ tay kỹ sư: giấy, mực đen, một màu nhấn đỏ. */
+.sa-update {
+  position: fixed; right: 16px; bottom: 52px; z-index: 9999;
+  width: min(380px, calc(100vw - 32px));
+  background: #fffdf6; color: #1a1a18;
+  border: 1.5px solid #1a1a18; border-radius: 4px;
+  box-shadow: 4px 4px 0 rgba(26, 26, 24, .9);
+  padding: 14px 16px;
+  font-family: "Be Vietnam Pro", system-ui, sans-serif;
+}
+.sa-update-head { display: flex; align-items: center; gap: 8px; }
+.sa-update-tag {
+  font-family: "JetBrains Mono", monospace; font-size: 10px; font-weight: 700;
+  letter-spacing: .08em; color: #b3261e; border: 1px solid #b3261e;
+  padding: 1px 5px; border-radius: 2px;
+}
+.sa-update-head strong { font-size: 16px; flex: 1; }
+.sa-update-x {
+  background: none; border: none; font-size: 20px; line-height: 1;
+  cursor: pointer; color: #55534c; padding: 0 2px;
+}
+.sa-update-msg { margin: 8px 0 0; font-size: 13.5px; line-height: 1.5; }
+.sa-update-notes {
+  margin-top: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.55;
+  white-space: pre-wrap; max-height: 130px; overflow-y: auto;
+  background: #fffdf6;
+  border: 1px solid #d8d2c2; border-left: 3px solid #b3261e; border-radius: 3px;
+}
+.sa-update-status { margin: 10px 0 0; font-size: 13px; line-height: 1.5; }
+.sa-update-bar {
+  margin-top: 10px; height: 8px; border: 1.5px solid #1a1a18;
+  border-radius: 2px; background: #fff; overflow: hidden;
+}
+.sa-update-bar-fill { height: 100%; width: 0; background: #b3261e; transition: width .3s; }
+.sa-update-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.sa-btn {
+  font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+  padding: 7px 14px; border-radius: 3px; text-decoration: none;
+  border: 1.5px solid #1a1a18; display: inline-block;
+}
+.sa-btn-main { background: #1a1a18; color: #fffdf6; }
+.sa-btn-main:hover { background: #b3261e; border-color: #b3261e; }
+.sa-btn-ghost { background: transparent; color: #1a1a18; }
+.sa-btn:disabled { opacity: .45; cursor: wait; }
+.sa-version-btn {
+  position: fixed; right: 12px; bottom: 10px; z-index: 9998;
+  font-family: "JetBrains Mono", monospace; font-size: 11px;
+  background: rgba(255, 253, 246, .92); color: #55534c;
+  border: 1px solid #d8d2c2; border-radius: 3px;
+  padding: 4px 8px; cursor: pointer;
+}
+.sa-version-btn:hover { color: #1a1a18; border-color: #1a1a18; }
+.sa-version-btn:disabled { opacity: .6; cursor: wait; }

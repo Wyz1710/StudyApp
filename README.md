@@ -9,10 +9,10 @@ Feynman check và dashboard khái niệm hay sai.
 ## Cách 1 — App desktop Windows (khuyên dùng)
 
 Vào mục **Releases** của repo này, tải
-**`StudyApp-v1.1.0-win-portable.exe`** — app desktop 1 file duy nhất: tải về
+**`StudyApp-v1.2.0-win-portable.exe`** — app desktop 1 file duy nhất: tải về
 bấm chạy luôn, không cài đặt, mở như phần mềm bình thường (muốn có icon
 ngoài Desktop thì chuột phải file → Send to → Desktop). Ngoài ra còn
-`StudyApp-v1.1.0-win-x64.zip` là bản thư mục (giải nén, chạy `StudyApp.exe`)
+`StudyApp-v1.2.0-win-x64.zip` là bản thư mục (giải nén, chạy `StudyApp.exe`)
 cho ai thích dạng đó.
 
 App desktop **không cần cài Node.js**, không mở trình duyệt: cửa sổ app tự
@@ -78,6 +78,23 @@ ra. Đừng chia sẻ thư mục dữ liệu cho người khác. Xóa key bất 
 Cũng có thể đặt key bằng biến môi trường `GEMINI_API_KEY` hoặc file `.env`
 (copy từ `.env.example`).
 
+## Tự cập nhật
+
+App tự kiểm tra bản mới trên GitHub Releases của repo này mỗi lần mở
+(không chặn việc học; mất mạng thì bỏ qua lặng lẽ) và có nút
+**Kiểm tra cập nhật** kèm số version ở góc dưới phải màn hình.
+
+- Có bản mới, app hiện thông báo kèm tóm tắt thay đổi. Bấm
+  **Cập nhật ngay** (bản portable .exe): app tải file bản mới kèm tiến
+  trình %, kiểm tra toàn vẹn bằng mã sha256 GitHub công bố, tải xong tự
+  mở bản mới và đóng bản cũ. Dữ liệu học giữ nguyên. App **không** tự
+  tải/cài ngầm — bạn bấm mới cập nhật. Bấm **Để sau** thì app không nhắc
+  lại version đó nữa (vẫn kiểm tra thủ công được).
+- Chỉ tải file từ đúng repo `Wyz1710/StudyApp` trên GitHub; file sai mã
+  kiểm tra sẽ bị hủy và báo rõ, app hiện tại không bị ảnh hưởng.
+- Bản zip thư mục và bản local web không tự thay file được: app hiện nút
+  mở trang Releases để bạn tải bản mới thủ công.
+
 ## Dữ liệu, backup
 
 - Toàn bộ dữ liệu nằm trong thư mục dữ liệu của app (desktop:
@@ -109,7 +126,7 @@ StudyApp/
   desktop/               app desktop Electron (main.cjs, đóng gói Windows)
   start.bat / start.sh   chạy bản local web 1 chạm
   server.mjs             server Node (API + trích xuất + AI + compiler)
-  public/                giao diện đã đóng gói (index.html, app.js, app.css)
+  public/                giao diện đã đóng gói (index.html, app.js, app.css, update.js/css)
   src/                   mã nguồn giao diện (React) để tham khảo/sửa
   data/                  dữ liệu bản local web (tự tạo, không commit Git)
   package.json           thư viện server: unpdf, fflate

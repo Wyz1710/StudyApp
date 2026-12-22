@@ -9,8 +9,8 @@ không cần cài Node.js.
 
 Tải ở mục Releases của repo:
 
-- `StudyApp-v1.1.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài.
-- `StudyApp-v1.1.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
+- `StudyApp-v1.2.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài.
+- `StudyApp-v1.2.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
 
 App chưa ký số: SmartScreen cảnh báo lần đầu thì **More info → Run anyway**.
 Dữ liệu lưu tại `%APPDATA%\StudyApp\data` (môn, tài liệu, flashcard, cài đặt
@@ -50,4 +50,10 @@ npm run dist:win           # portable + NSIS setup, x64 -> desktop/dist/
 - Nhớ kích thước/vị trí/trạng thái phóng to cửa sổ (`window-state.json`
   trong userData).
 - Đóng app tắt server nội bộ sạch; link ngoài mở bằng trình duyệt hệ thống.
+- Tự cập nhật: server kiểm tra GitHub Releases (repo Wyz1710/StudyApp) khi
+  mở app + nút kiểm tra thủ công trong giao diện; bản portable tải .exe mới
+  vào `userData/updates/`, verify sha256 theo digest GitHub API, ghi
+  `userData/update-install.json`; main process hẹn chạy bản mới sau 2 giây
+  rồi đóng bản cũ (tránh single-instance lock). Bản zip thư mục/dev chỉ
+  hướng dẫn tải thủ công từ trang Releases. Không tự cài ngầm.
 - Server chỉ nghe `127.0.0.1`, cổng trống ngẫu nhiên mỗi lần mở.

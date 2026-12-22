@@ -4,9 +4,10 @@
 // Ollama chạy local. AI tích hợp của nền tảng Muse không chạy ngoài Muse.
 // Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, createWriteStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unzipSync, strFromU8 } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
@@ -28,6 +29,13 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.2.0";
+const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
+const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
+const UPDATE_API_URL = process.env.STUDYAPP_UPDATE_API_URL
+  || "https://api.github.com/repos/Wyz1710/StudyApp/releases/latest";
+const UPDATE_TEST_MODE = Boolean(process.env.STUDYAPP_UPDATE_API_URL);
+const RELEASES_PAGE = "https://github.com/Wyz1710/StudyApp/releases";
 
 /* ---------------- lưu trữ local ---------------- */
 
@@ -37,9 +45,19 @@ const DB_PATH = join(DATA_DIR, "db.json");
 const SETTINGS_PATH = join(DATA_DIR, "settings.json");
 
 function loadJson(path, fallback) {
+  let raw;
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    raw = readFileSync(path, "utf8");
   } catch {
+    return fallback; // chưa có file: lần đầu chạy
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // File hỏng: giữ lại bản sao để cứu dữ liệu, không ghi đè im lặng.
+    const backup = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    try { renameSync(path, backup); } catch { /* vẫn tiếp tục với fallback */ }
+    console.warn(`CẢNH BÁO: ${path} bị hỏng, đã sao lưu thành ${backup} và khởi tạo lại. Dữ liệu cũ còn trong file sao lưu đó.`);
     return fallback;
   }
 }
@@ -48,8 +66,9 @@ if (!db || typeof db !== "object") db = {};
 for (const t of TABLES) if (!Array.isArray(db[t])) db[t] = [];
 if (!db.seq || typeof db.seq !== "object") db.seq = {};
 
+let saveSeq = 0;
 function saveDb() {
-  const tmp = `${DB_PATH}.tmp`;
+  const tmp = `${DB_PATH}.tmp-${process.pid}-${saveSeq++}`;
   writeFileSync(tmp, JSON.stringify(db, null, 2));
   renameSync(tmp, DB_PATH);
 }
@@ -71,12 +90,18 @@ const BUILTIN_LABEL = "Ollama (local)";
 const BUILTIN_DESC = "Model chạy trên máy bạn qua Ollama (cần cài Ollama + tải model). AI tích hợp Muse không chạy ngoài nền tảng Muse nên bản local dùng Ollama thay thế.";
 const KEY_STORAGE_NOTE = "Key lưu trong settings.json ở thư mục dữ liệu của app trên máy bạn, chỉ hiện 4 ký tự cuối, không nằm trong file backup.";
 
+const rawSettings = loadJson(SETTINGS_PATH, {});
+const strSetting = (v, dflt) => (typeof v === "string" && v ? v : dflt);
 let settings = {
-  provider: "gemini", geminiApiKey: "", geminiModel: DEFAULT_GEMINI_MODEL, fallback: true,
-  ollamaHost: process.env.OLLAMA_HOST || "http://127.0.0.1:11434",
-  ollamaModel: process.env.OLLAMA_MODEL || "llama3.1",
-  ...loadJson(SETTINGS_PATH, {}),
+  provider: rawSettings?.provider === "builtin" ? "builtin" : "gemini",
+  geminiApiKey: strSetting(rawSettings?.geminiApiKey, ""),
+  geminiModel: /^[a-z0-9][a-z0-9.\-]*$/.test(rawSettings?.geminiModel ?? "") ? rawSettings.geminiModel : DEFAULT_GEMINI_MODEL,
+  fallback: rawSettings?.fallback !== false,
+  ollamaHost: strSetting(rawSettings?.ollamaHost, "http://127.0.0.1:11434"),
+  ollamaModel: strSetting(rawSettings?.ollamaModel, "llama3.1"),
 };
+if (process.env.OLLAMA_HOST) settings.ollamaHost = process.env.OLLAMA_HOST;
+if (process.env.OLLAMA_MODEL) settings.ollamaModel = process.env.OLLAMA_MODEL;
 if (process.env.GEMINI_API_KEY) settings.geminiApiKey = process.env.GEMINI_API_KEY;
 function saveSettings() {
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2));
@@ -310,14 +335,14 @@ async function extractFile(name, mime, bytes) {
       return { pages, text: joined, kind: "pdf", status: "ok", error: "" };
     }
     if (ext === "docx") {
-      const zip = unzipSync(bytes);
+      const zip = unzipSync(bytes, { filter: (f) => f.name === "word/document.xml" && f.originalSize <= 50 * 1024 * 1024 });
       const doc = zip["word/document.xml"];
       if (!doc) throw new Error("Không tìm thấy word/document.xml trong file DOCX");
       const text = xmlText(strFromU8(doc), /<w:p[ >]/g);
       return { pages: [text], text, kind: "docx", status: text ? "ok" : "empty", error: text ? "" : "DOCX không có text." };
     }
     if (ext === "pptx") {
-      const zip = unzipSync(bytes);
+      const zip = unzipSync(bytes, { filter: (f) => /^ppt\/slides\/slide\d+\.xml$/.test(f.name) && f.originalSize <= 20 * 1024 * 1024 });
       const slideNames = Object.keys(zip)
         .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
         .sort((a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
@@ -330,12 +355,13 @@ async function extractFile(name, mime, bytes) {
       const text = cleanText(new TextDecoder().decode(bytes));
       return { pages: [text], text, kind: ext === "md" ? "md" : "text", status: text ? "ok" : "empty", error: text ? "" : "File rỗng." };
     }
-    if (mime === "image/jpeg" || mime === "image/png" || ["jpg", "jpeg", "png"].includes(ext)) {
+    if (["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) || ["jpg", "jpeg", "png", "webp", "gif"].includes(ext)) {
       const ocr = await aiComplete(
         "Transcribe ALL text visible in this study-material image exactly, preserving line breaks, code indentation, formulas and table structure as plain text. Do not translate, do not add commentary. If there is a diagram, describe its labels and connections briefly in [brackets] after the transcribed text.",
         { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
         [{ dataBase64: Buffer.from(bytes).toString("base64"),
-           mimeType: mime === "image/png" || ext === "png" ? "image/png" : "image/jpeg" }],
+           mimeType: ["image/png", "image/webp", "image/gif"].includes(mime) ? mime
+             : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "image/jpeg" }],
       );
       const text = cleanText(ocr.data.text ?? "");
       const note = ocr.fellBack ? `OCR bằng ${ocr.label} vì provider chính lỗi: ${ocr.fallbackReason}` : "";
@@ -396,13 +422,15 @@ async function storeMaterial(args, bytes) {
 
 function scopeMaterials(args) {
   if (args.scope === "material" && args.materialId) {
-    const rows = db.materials.filter((m) => m.id === args.materialId);
-    return { mats: rows, label: rows[0] ? `File: ${rows[0].name}` : "1 file" };
+    const rows = db.materials.filter((m) => m.id === args.materialId && m.courseId === args.courseId);
+    if (!rows.length) throw new Error("Tài liệu đã chọn không thuộc môn này. Hãy tải lại trang rồi chọn lại.");
+    return { mats: rows, label: `File: ${rows[0].name}` };
   }
   if (args.scope === "week" && args.weekId) {
-    const rows = db.materials.filter((m) => m.weekId === args.weekId);
     const wk = find("weeks", args.weekId);
-    return { mats: rows, label: wk ? wk.title : "1 tuần" };
+    if (!wk || wk.courseId !== args.courseId) throw new Error("Tuần/chương đã chọn không thuộc môn này. Hãy tải lại trang rồi chọn lại.");
+    const rows = db.materials.filter((m) => m.weekId === args.weekId && m.courseId === args.courseId);
+    return { mats: rows, label: wk.title };
   }
   return { mats: db.materials.filter((m) => m.courseId === args.courseId), label: "Cả môn" };
 }
@@ -411,7 +439,7 @@ const CORPUS_CAP = 56000;
 const GEMINI_CORPUS_CAP = 240000;
 
 function buildCorpus(mats, cap = CORPUS_CAP) {
-  const usable = mats.filter((m) => m.text.trim().length > 0);
+  const usable = mats.filter((m) => typeof m.text === "string" && m.text.trim().length > 0);
   const totalChars = usable.reduce((s, m) => s + m.text.length, 0);
   const parts = [];
   for (const m of usable) {
@@ -484,7 +512,7 @@ async function generateContent(args) {
   const { mats, label } = scopeMaterials(args);
   const cap = settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP;
   const { corpus, totalChars, usedNames } = buildCorpus(mats, cap);
-  if (totalChars < 400) {
+  if (totalChars < 200) {
     throw new Error(mats.length === 0
       ? "Chưa có tài liệu nào trong phạm vi đã chọn. Hãy upload materials trước rồi bấm tạo."
       : `Tài liệu trong phạm vi này chỉ có ${totalChars} ký tự text trích xuất được — quá ít để tạo nội dung đáng tin. Kiểm tra trạng thái trích xuất của từng file, hoặc dán text thủ công.`);
@@ -494,7 +522,7 @@ async function generateContent(args) {
     : args.difficulty === "hard" ? "khó, vận dụng và phân tích như đề thi thật" : "trung bình, hiểu và vận dụng cơ bản";
   const lang = args.language || course.language;
   const fmt = args.examFormat || course.examFormat;
-  const count = args.count ?? 12;
+  const count = Math.min(60, Math.max(1, Math.floor(Number(args.count ?? 12)) || 12));
 
   const promptFor = () => {
     switch (args.type) {
@@ -552,7 +580,7 @@ async function generateContent(args) {
     note = fallbackNote(result);
     if (!result.fellBack) {
       removeWhere("genCache", (c) => c.cacheKey === cacheKey);
-      db.genCache.push({ id: nextId("genCache"), cacheKey, type: args.type,
+      db.genCache.push({ id: nextId("genCache"), courseId: args.courseId, cacheKey, type: args.type,
         title: payload.title ?? "", payloadJson: JSON.stringify(payload), providerLabel, createdAt: nowIso() });
     }
   }
@@ -628,27 +656,36 @@ const CODAPI = {
 async function runWandbox(language, code, stdin) {
   const cfg = WANDBOX[language];
   if (!cfg) throw new Error(`Ngôn ngữ ${language} chưa được hỗ trợ chạy.`);
+  // Wandbox biên dịch file prog.java nên "public class Main" bị lỗi tên file.
+  const body = language === "java" ? code.replace(/public\s+(class\s+\w+)/, "$1") : code;
   let lastErr = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch("https://wandbox.org/api/compile.json", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ compiler: cfg.compiler, code, stdin, options: cfg.options ?? "" }),
-        signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ compiler: cfg.compiler, code: body, stdin, options: cfg.options ?? "" }),
+        signal: AbortSignal.timeout(30000),
       });
       const data = await res.json();
       const combinedErr = `${data.compiler_error ?? ""}${data.program_error ?? ""}`;
-      if (data.status === "126" || combinedErr.includes("OCI runtime error")) {
+      if (data.status === "126" || combinedErr.includes("OCI runtime error")
+        || combinedErr.includes("Resource temporarily unavailable")
+        || combinedErr.includes("uv_thread_create")) {
         lastErr = "Sandbox đang quá tải (lỗi tài nguyên phía Wandbox)";
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
       const timedOut = (data.signal ?? "") !== "" && (data.program_output ?? "") === "";
       return { stdout: data.program_output ?? "", stderr: combinedErr,
         status: data.status === "0" ? "ok" : timedOut ? "timeout-or-killed" : "error", runner: "Wandbox" };
     } catch (e) {
-      lastErr = e?.name === "TimeoutError" ? "Chạy quá 20 giây (có thể vòng lặp vô hạn)" : String(e?.message ?? e);
-      if (lastErr.includes("20 giây")) return { stdout: "", stderr: lastErr, status: "timeout", runner: "Wandbox" };
+      lastErr = e?.name === "TimeoutError" ? "Chạy quá 30 giây (có thể vòng lặp vô hạn, hoặc sandbox đang quá tải)" : String(e?.message ?? e);
+      if (lastErr.includes("30 giây")) {
+        // Sandbox quá tải cũng gây timeout: thử lại 1 lần trước khi kết luận.
+        if (attempt === 0) { await new Promise((r) => setTimeout(r, 2000)); continue; }
+        return { stdout: "", stderr: lastErr, status: "timeout", runner: "Wandbox" };
+      }
+      if (attempt < 2) { await new Promise((r) => setTimeout(r, 1500)); continue; }
     }
   }
   throw new Error(lastErr || "Không chạy được code");
@@ -667,7 +704,15 @@ async function runCodapi(language, code) {
   });
   const data = await res.json();
   const timedOut = !data.ok && (data.stderr ?? "").includes("timeout");
-  return { stdout: data.stdout ?? "",
+  let stdout = data.stdout ?? "";
+  if (language === "sql" && stdout.includes("│")) {
+    // Codapi sqlite in bảng có khung; rút giá trị thuần để chấm test như Wandbox.
+    const rows = stdout.split("\n").filter((l) => l.includes("│"))
+      .map((l) => l.split("│").slice(1, -1).map((c) => c.trim()).join("\t"));
+    stdout = rows.slice(1).join("\n"); // bỏ dòng tiêu đề cột
+    if (stdout) stdout += "\n";
+  }
+  return { stdout,
     stderr: timedOut ? "Chạy quá thời gian cho phép (có thể vòng lặp vô hạn). Kiểm tra điều kiện dừng rồi chạy lại." : (data.stderr ?? ""),
     status: data.ok ? "ok" : timedOut ? "timeout" : "error", runner: "Codapi" };
 }
@@ -727,14 +772,155 @@ const reqStr = (v, label, max = 100000) => {
   return s;
 };
 
+function requireCourse(courseId) {
+  const course = find("courses", courseId);
+  if (!course) throw new Error("Không tìm thấy môn học. Hãy tải lại trang rồi thử lại.");
+  return course;
+}
+function requireWeekOfCourse(weekId, courseId) {
+  if (weekId == null) return null;
+  const week = find("weeks", weekId);
+  if (!week || week.courseId !== courseId) throw new Error("Tuần/chương đã chọn không thuộc môn này. Hãy chọn lại tuần rồi thử lại.");
+  return week;
+}
+
 function deleteCourseData(courseId) {
   for (const m of db.materials.filter((x) => x.courseId === courseId)) {
     if (m.blobKey) { try { unlinkSync(join(FILES_DIR, m.blobKey)); } catch { /* ignore */ } }
   }
+  removeWhere("genCache", (r) => r.courseId === courseId);
   for (const t of ["highlights", "qa", "submissions", "attempts", "notes", "flashcards", "generated", "materials", "weeks"]) {
     removeWhere(t, (r) => r.courseId === courseId);
   }
   removeWhere("courses", (r) => r.id === courseId);
+}
+
+
+/* ---------------- tự cập nhật (GitHub Releases) ---------------- */
+
+function parseSemver(v) {
+  const m = String(v ?? "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return null;
+  return { major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] ?? "" };
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a), pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (const k of ["major", "minor", "patch"]) if (pa[k] !== pb[k]) return pa[k] - pb[k];
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+function isAllowedAssetUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:" && u.hostname === "github.com"
+      && u.pathname.startsWith("/Wyz1710/StudyApp/releases/download/")) return true;
+    // Chế độ test (mock API qua biến môi trường) mới cho phép localhost.
+    if (UPDATE_TEST_MODE && u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)) return true;
+    return false;
+  } catch { return false; }
+}
+
+let updateCache = null;
+let updateJob = { state: "idle", percent: 0, message: "", version: "", filePath: "" };
+function publicUpdateState() {
+  const { filePath, ...rest } = updateJob;
+  return rest;
+}
+
+async function checkForUpdate() {
+  let res;
+  try {
+    res = await fetch(UPDATE_API_URL, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": `StudyApp/${APP_VERSION}` },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    return { hasUpdate: false, latestVersion: "", notes: "", asset: null,
+      message: `Không kết nối được tới GitHub để kiểm tra cập nhật (${e?.message ?? e}). Kiểm tra mạng rồi thử lại.` };
+  }
+  if (res.status === 403 || res.status === 429) {
+    return { hasUpdate: false, latestVersion: "", notes: "", asset: null,
+      message: "GitHub đang giới hạn số lần kiểm tra (rate limit). Chờ ít phút rồi bấm kiểm tra lại." };
+  }
+  if (!res.ok) {
+    return { hasUpdate: false, latestVersion: "", notes: "", asset: null,
+      message: `GitHub trả lỗi HTTP ${res.status} khi kiểm tra cập nhật. Thử lại sau ít phút.` };
+  }
+  const data = await res.json().catch(() => null);
+  const latest = String(data?.tag_name ?? "").replace(/^v/i, "");
+  if (!data || !parseSemver(latest)) {
+    return { hasUpdate: false, latestVersion: "", notes: "", asset: null,
+      message: "Không đọc được thông tin bản mới nhất từ GitHub. Thử lại sau." };
+  }
+  const hasUpdate = compareSemver(latest, APP_VERSION) > 0;
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const assetRaw = assets.find((a) => /win-portable\.exe$/i.test(a?.name ?? ""))
+    ?? assets.find((a) => /\.exe$/i.test(a?.name ?? ""));
+  const asset = assetRaw && isAllowedAssetUrl(assetRaw.browser_download_url ?? "")
+    ? { name: assetRaw.name, url: assetRaw.browser_download_url,
+        size: Number(assetRaw.size) || 0, digest: String(assetRaw.digest ?? "") }
+    : null;
+  const info = { hasUpdate, latestVersion: latest,
+    notes: String(data.body ?? "").slice(0, 1200), asset,
+    message: !hasUpdate
+      ? `Bạn đang dùng bản mới nhất (v${APP_VERSION}).`
+      : asset
+        ? `Đã có StudyApp v${latest} (bạn đang dùng v${APP_VERSION}).`
+        : `Đã có StudyApp v${latest} nhưng release chưa có file portable .exe để tự cập nhật. Hãy tải thủ công từ trang Releases.` };
+  updateCache = info;
+  return info;
+}
+
+async function startUpdateDownload(info) {
+  const dir = join(DATA_DIR, "..", "updates");
+  mkdirSync(dir, { recursive: true });
+  const fileName = `StudyApp-v${info.latestVersion}-win-portable.exe`;
+  const partPath = join(dir, `${fileName}.part`);
+  const finalPath = join(dir, fileName);
+  updateJob = { state: "downloading", percent: 0, version: info.latestVersion, filePath: "",
+    message: `Đang tải StudyApp v${info.latestVersion}…` };
+  try {
+    const res = await fetch(info.asset.url, { redirect: "follow",
+      headers: { "User-Agent": `StudyApp/${APP_VERSION}` }, signal: AbortSignal.timeout(600_000) });
+    if (!res.ok || !res.body) throw new Error(`GitHub trả lỗi HTTP ${res.status} khi tải file cập nhật.`);
+    const total = info.asset.size || Number(res.headers.get("content-length")) || 0;
+    const hash = createHash("sha256");
+    let received = 0;
+    const out = createWriteStream(partPath);
+    try {
+      for await (const chunk of res.body) {
+        received += chunk.length;
+        hash.update(chunk);
+        if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+        updateJob.percent = total ? Math.min(99, Math.floor((received / total) * 100)) : 0;
+      }
+    } finally {
+      await new Promise((r) => out.end(r));
+    }
+    if (total && received !== total) {
+      throw new Error(`File tải về bị thiếu (${received}/${total} byte). Kiểm tra mạng rồi tải lại.`);
+    }
+    const digest = info.asset.digest.replace(/^sha256:/i, "").toLowerCase();
+    if (digest && hash.digest("hex") !== digest) {
+      try { unlinkSync(partPath); } catch { /* ignore */ }
+      throw new Error("File cập nhật không khớp mã kiểm tra sha256 của GitHub nên đã bị hủy để an toàn. Hãy tải lại; nếu vẫn lỗi, tải thủ công từ trang Releases.");
+    }
+    renameSync(partPath, finalPath);
+    // Báo cho tiến trình Electron (main) chạy bản mới rồi đóng bản cũ.
+    // Bản local web không có main nên chỉ ghi file, UI hướng dẫn chạy thủ công.
+    writeFileSync(join(DATA_DIR, "..", "update-install.json"),
+      JSON.stringify({ exePath: finalPath, version: info.latestVersion, requestedAt: nowIso() }, null, 2));
+    updateJob = { state: "ready", percent: 100, version: info.latestVersion, filePath: finalPath,
+      message: `Đã tải xong StudyApp v${info.latestVersion}. App sẽ mở bản mới và đóng bản cũ — dữ liệu của bạn giữ nguyên.` };
+  } catch (e) {
+    try { unlinkSync(partPath); } catch { /* ignore */ }
+    updateJob = { state: "error", percent: 0, version: info.latestVersion, filePath: "",
+      message: `Cập nhật thất bại: ${e?.message ?? e} App hiện tại không bị ảnh hưởng, bạn có thể thử lại.` };
+    throw e;
+  }
 }
 
 const actions = {
@@ -785,6 +971,7 @@ const actions = {
       if (row) row.title = title;
       return { id: args.id, message: "Đã đổi tên tuần/chương." };
     }
+    requireCourse(args.courseId);
     const row = { id: nextId("weeks"), courseId: args.courseId, title,
       sort: db.weeks.filter((w) => w.courseId === args.courseId).length, createdAt: nowIso() };
     db.weeks.push(row);
@@ -826,7 +1013,12 @@ const actions = {
   },
 
   async uploadChunk(args) {
-    if (args.idx >= args.total) throw new Error("Chunk upload không hợp lệ. Hãy upload lại file.");
+    if (typeof args.uploadId !== "string" || !args.uploadId || args.uploadId.length > 80
+      || !Number.isInteger(args.idx) || !Number.isInteger(args.total)
+      || args.idx < 0 || args.total < 1 || args.total > 64 || args.idx >= args.total
+      || typeof args.dataBase64 !== "string" || args.dataBase64.length > 2_000_000) {
+      throw new Error("Chunk upload không hợp lệ. Hãy upload lại file.");
+    }
     const cutoff = Date.now() - 24 * 3600 * 1000;
     removeWhere("uploadChunks", (c) => new Date(c.createdAt).getTime() < cutoff);
     removeWhere("uploadChunks", (c) => c.uploadId === args.uploadId && c.idx === args.idx);
@@ -861,6 +1053,8 @@ const actions = {
   async addTextMaterial(args) {
     const text = cleanText(reqStr(args.text, "Nội dung text", 400000));
     if (!args.name?.trim() || !text) throw new Error("Tên và nội dung tài liệu không được để trống.");
+    requireCourse(args.courseId);
+    requireWeekOfCourse(args.weekId, args.courseId);
     const row = { id: nextId("materials"), courseId: args.courseId, weekId: args.weekId ?? null,
       name: args.name.trim(), kind: "text", mime: "", size: text.length, blobKey: null,
       extractStatus: "ok", extractError: "", pagesJson: JSON.stringify([text]),
@@ -880,7 +1074,9 @@ const actions = {
 
   async moveMaterial(args) {
     const m = find("materials", args.id);
-    if (m) m.weekId = args.weekId ?? null;
+    if (!m) throw new Error("Không tìm thấy tài liệu.");
+    requireWeekOfCourse(args.weekId, m.courseId);
+    m.weekId = args.weekId ?? null;
     return okMsg("Đã chuyển tài liệu.");
   },
 
@@ -930,6 +1126,8 @@ const actions = {
       if (row) Object.assign(row, { front, back, concept: args.concept ?? "", source: args.source ?? "" });
       return { id: args.id, message: "Đã lưu flashcard." };
     }
+    requireCourse(args.courseId);
+    requireWeekOfCourse(args.weekId, args.courseId);
     const row = { id: nextId("flashcards"), courseId: args.courseId, weekId: args.weekId ?? null,
       front, back, kind: "manual", concept: args.concept ?? "", source: args.source ?? "",
       ef: 2.5, intervalDays: 0, reps: 0, lapses: 0, dueAt: nowIso(), createdAt: nowIso() };
@@ -953,7 +1151,7 @@ const actions = {
       reps = 0; lapses += 1; interval = 10 / (60 * 24);
     } else {
       reps += 1;
-      interval = reps === 1 ? 1 : reps === 2 ? 3 : Math.round(card.intervalDays * ef);
+      interval = reps === 1 ? 1 : reps === 2 ? 3 : Math.max(1, Math.round((card.intervalDays || 1) * ef));
       if (args.grade === 1) interval = Math.max(1, Math.round(interval * 0.7));
       if (args.grade === 3) interval = Math.round(interval * 1.3);
     }
@@ -964,6 +1162,7 @@ const actions = {
   },
 
   async saveAttempt(args) {
+    requireCourse(args.courseId);
     const row = { id: nextId("attempts"), courseId: args.courseId, generatedId: args.generatedId,
       kind: args.kind, score: args.score, total: args.total, detailJson: args.detailJson ?? "{}",
       createdAt: nowIso() };
@@ -979,12 +1178,14 @@ const actions = {
   },
 
   async runCode(args) {
-    const tests = args.tests ?? [];
+    requireCourse(args.courseId);
+    if (typeof args.code !== "string" || args.code.length > 100000) throw new Error("Code quá dài hoặc không hợp lệ.");
+    const tests = Array.isArray(args.tests) ? args.tests.slice(0, 20) : [];
     if (tests.length) {
       const results = [];
       for (const t of tests) {
         const r = await runCodeOnce(args.language, args.code, t.stdin);
-        results.push({ stdin: t.stdin, expected: t.expected, actual: r.stdout, stderr: r.stderr,
+        results.push({ stdin: t.stdin, expected: t.expected, actual: r.stdout, stderr: r.stderr, runner: r.runner,
           pass: r.status === "ok" && normOut(r.stdout) === normOut(t.expected) });
       }
       const passed = results.filter((r) => r.pass).length;
@@ -996,7 +1197,7 @@ const actions = {
         status: passed === results.length ? "pass" : "fail", passed, total: results.length,
         createdAt: nowIso() });
       return { stdout: results[0]?.actual ?? "", stderr: results[0]?.stderr ?? "",
-        status: passed === results.length ? "pass" : "fail", runner: "Wandbox",
+        status: passed === results.length ? "pass" : "fail", runner: results[0]?.runner ?? "Wandbox",
         results, passed, total: results.length };
     }
     const r = await runCodeOnce(args.language, args.code, args.stdin ?? "");
@@ -1026,6 +1227,8 @@ const actions = {
   async saveNote(args) {
     const values = { courseId: args.courseId, weekId: args.weekId ?? null, title: args.title ?? "",
       body: args.body ?? "", pinned: args.pinned ? 1 : 0, concept: args.concept ?? "", updatedAt: nowIso() };
+    requireCourse(args.courseId);
+    requireWeekOfCourse(args.weekId, args.courseId);
     if (args.id) {
       const row = find("notes", args.id);
       if (row) Object.assign(row, values);
@@ -1044,6 +1247,7 @@ const actions = {
   async askQuestion(args) {
     const question = reqStr(args.question, "Câu hỏi", 2000).trim();
     if (question.length < 2) throw new Error("Câu hỏi quá ngắn.");
+    requireCourse(args.courseId);
     const mats = db.materials.filter((m) => m.courseId === args.courseId);
     const hits = retrieve(mats, question);
     let answer;
@@ -1078,10 +1282,12 @@ const actions = {
   },
 
   async feynman(args) {
+    requireCourse(args.courseId);
+    reqStr(args.explanation ?? "", "Bài giảng", 20000);
     const mats = db.materials.filter((m) => m.courseId === args.courseId);
     const hits = retrieve(mats, `${args.topic} ${(args.explanation ?? "").slice(0, 500)}`, 10);
     const { corpus, totalChars } = buildCorpus(mats, settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP);
-    if (totalChars < 400) throw new Error("Môn này chưa có đủ tài liệu trích xuất để đối chiếu. Hãy upload materials trước.");
+    if (totalChars < 200) throw new Error("Môn này chưa có đủ tài liệu trích xuất để đối chiếu. Hãy upload materials trước.");
     const context = hits.length
       ? hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")
       : corpus.slice(0, 30000);
@@ -1101,6 +1307,9 @@ const actions = {
   },
 
   async addHighlight(args) {
+    requireCourse(args.courseId);
+    const mat = find("materials", args.materialId);
+    if (!mat || mat.courseId !== args.courseId) throw new Error("Tài liệu không thuộc môn này.");
     const row = { id: nextId("highlights"), courseId: args.courseId, materialId: args.materialId,
       quote: args.quote, createdAt: nowIso() };
     db.highlights.push(row);
@@ -1157,7 +1366,8 @@ const actions = {
   },
 
   async searchAll(args) {
-    const needle = (args.q ?? "").toLowerCase();
+    const needle = (args.q ?? "").trim().toLowerCase();
+    if (needle.length < 2) return { results: [] };
     const courseName = (id) => find("courses", id)?.name ?? "";
     const snippet = (text) => {
       const i = (text ?? "").toLowerCase().indexOf(needle);
@@ -1166,11 +1376,11 @@ const actions = {
     const results = [];
     for (const c of db.courses) if (c.name.toLowerCase().includes(needle) || (c.code ?? "").toLowerCase().includes(needle))
       results.push({ kind: "course", courseId: c.id, courseName: c.name, title: c.name, snippet: c.code ?? "", refId: c.id });
-    for (const m of db.materials) if (m.name.toLowerCase().includes(needle) || m.text.toLowerCase().includes(needle))
+    for (const m of db.materials) if (m.name.toLowerCase().includes(needle) || (m.text ?? "").toLowerCase().includes(needle))
       results.push({ kind: "material", courseId: m.courseId, courseName: courseName(m.courseId), title: m.name, snippet: snippet(m.text), refId: m.id });
-    for (const n of db.notes) if (`${n.title} ${n.body}`.toLowerCase().includes(needle))
+    for (const n of db.notes) if (`${n.title ?? ""} ${n.body ?? ""}`.toLowerCase().includes(needle))
       results.push({ kind: "note", courseId: n.courseId, courseName: courseName(n.courseId), title: n.title || "Ghi chú", snippet: snippet(n.body), refId: n.id });
-    for (const f of db.flashcards) if (`${f.front} ${f.back} ${f.concept}`.toLowerCase().includes(needle))
+    for (const f of db.flashcards) if (`${f.front ?? ""} ${f.back ?? ""} ${f.concept ?? ""}`.toLowerCase().includes(needle))
       results.push({ kind: "flashcard", courseId: f.courseId, courseName: courseName(f.courseId), title: f.front.slice(0, 90), snippet: snippet(f.back), refId: f.id });
     for (const g of db.generated) if (g.title.toLowerCase().includes(needle))
       results.push({ kind: g.type, courseId: g.courseId, courseName: courseName(g.courseId), title: g.title, snippet: g.scopeLabel, refId: g.id });
@@ -1213,6 +1423,35 @@ const actions = {
     }
   },
 
+
+  /* ----- tự cập nhật từ GitHub Releases ----- */
+  async getAppInfo() {
+    return { version: APP_VERSION, desktop: IS_DESKTOP, portable: Boolean(PORTABLE_EXE),
+      releasesPage: RELEASES_PAGE, updateState: publicUpdateState() };
+  },
+
+  async checkUpdate() {
+    const info = await checkForUpdate();
+    return { ...info, version: APP_VERSION, desktop: IS_DESKTOP, portable: Boolean(PORTABLE_EXE),
+      releasesPage: RELEASES_PAGE };
+  },
+
+  async downloadUpdate() {
+    if (!IS_DESKTOP || !PORTABLE_EXE) {
+      return { started: false, manual: true, releasesPage: RELEASES_PAGE,
+        message: "Bản này không tự thay file được (bản thư mục/local web). Hãy tải bản mới từ trang Releases rồi chạy file mới — dữ liệu giữ nguyên." };
+    }
+    if (updateJob.state === "downloading") return { started: true, message: "Đang tải bản cập nhật…" };
+    const info = updateCache?.hasUpdate ? updateCache : await checkForUpdate();
+    if (!info.hasUpdate || !info.asset) {
+      return { started: false, message: info.message || "Chưa có bản mới để tải." };
+    }
+    startUpdateDownload(info).catch(() => { /* lỗi đã ghi vào updateJob */ });
+    return { started: true, message: `Đang tải StudyApp v${info.latestVersion}…` };
+  },
+
+  async getUpdateStatus() { return publicUpdateState(); },
+
   async exportAll() {
     const strip = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "blobKey")));
     return { json: JSON.stringify({
@@ -1234,15 +1473,48 @@ const actions = {
     if (!Array.isArray(data.courses) || data.courses.some((c) => typeof c.name !== "string")) {
       throw new Error("File không đúng định dạng backup của app. Dữ liệu hiện tại chưa bị thay đổi.");
     }
-    // Backup từ bản Space dùng ISO string cho ngày giờ — khớp định dạng local.
-    const norm = (rows) => (rows ?? []).map((r) => ({ ...r }));
-    db.courses = norm(data.courses).map((c) => { const { semesterId, ...rest } = c; return rest; });
-    db.weeks = norm(data.weeks);
-    db.materials = norm(data.materials).map((m) => ({ ...m, blobKey: null }));
-    db.generated = norm(data.generated);
-    db.flashcards = norm(data.flashcards);
-    db.attempts = norm(data.attempts);
-    db.notes = norm(data.notes);
+    // Chuẩn hóa từng dòng: backup thiếu trường/sai kiểu không được làm crash app sau này.
+    const S = (v, d = "") => (typeof v === "string" ? v : d);
+    const N = (v, d = 0) => (Number.isFinite(v) ? v : d);
+    const withIds = (rows) => {
+      const seen = new Set();
+      let next = rows.reduce((mx, r) => Math.max(mx, Number.isInteger(r.id) ? r.id : 0), 0);
+      return rows.map((r) => {
+        let id = r.id;
+        if (!Number.isInteger(id) || id <= 0 || seen.has(id)) id = ++next;
+        seen.add(id);
+        return { ...r, id };
+      });
+    };
+    const norm = (rows) => withIds((rows ?? []).map((r) => ({ ...r })));
+    db.courses = norm(data.courses).map((c) => {
+      const { semesterId, ...rest } = c;
+      return { code: "", teacher: "", goal: "", language: "python", examFormat: "mixed",
+        depth: "both", color: "", sort: 0, createdAt: nowIso(), ...rest, name: S(c.name, "Môn học") };
+    });
+    db.weeks = norm(data.weeks).map((w) => ({ title: S(w.title, "Tuần"), sort: N(w.sort), ...w, title: S(w.title, "Tuần") }));
+    db.materials = norm(data.materials).map((m) => {
+      const text = S(m.text);
+      let pages = parseJson(m.pagesJson, null);
+      if (!Array.isArray(pages) || pages.some((x) => typeof x !== "string")) pages = text ? [text] : [];
+      return { weekId: null, kind: "text", mime: "", size: text.length, extractStatus: text ? "ok" : "empty",
+        extractError: "", createdAt: nowIso(), ...m, name: S(m.name, "Tài liệu"), text,
+        pagesJson: JSON.stringify(pages), charCount: text.length, blobKey: null };
+    });
+    db.generated = norm(data.generated).map((g) => ({ weekId: null, scopeLabel: "", createdAt: nowIso(),
+      updatedAt: nowIso(), ...g, type: S(g.type, "summary"), title: S(g.title, "Nội dung"),
+      payloadJson: typeof g.payloadJson === "string" && parseJson(g.payloadJson, null) ? g.payloadJson : "{}" }));
+    db.flashcards = norm(data.flashcards).map((c) => ({ weekId: null, kind: "qa", concept: "", source: "",
+      ef: 2.5, intervalDays: 0, reps: 0, lapses: 0, dueAt: nowIso(), createdAt: nowIso(), ...c,
+      front: S(c.front), back: S(c.back), concept: S(c.concept), source: S(c.source),
+      ef: Math.max(1.3, N(c.ef, 2.5)), intervalDays: N(c.intervalDays), reps: N(c.reps), lapses: N(c.lapses),
+      dueAt: Number.isNaN(Date.parse(c.dueAt)) ? nowIso() : c.dueAt }));
+    db.attempts = norm(data.attempts).map((a) => ({ generatedId: null, kind: "quiz", score: 0, total: 0,
+      detailJson: "{}", createdAt: nowIso(), ...a, score: N(a.score), total: N(a.total),
+      detailJson: typeof a.detailJson === "string" ? a.detailJson : "{}" }));
+    db.notes = norm(data.notes).map((n) => ({ weekId: null, title: "", body: "", pinned: 0, concept: "",
+      createdAt: nowIso(), updatedAt: nowIso(), ...n, title: S(n.title), body: S(n.body),
+      pinned: n.pinned ? 1 : 0, concept: S(n.concept) }));
     db.highlights = []; db.qa = []; db.submissions = []; db.genCache = [];
     for (const t of TABLES) {
       db.seq[t] = db[t].reduce((mx, r) => Math.max(mx, r.id ?? 0), 0);
@@ -1285,6 +1557,7 @@ const server = createServer(async (req, res) => {
         size += chunk.length;
         if (size > 30 * 1024 * 1024) {
           sendJson(res, 413, { ok: false, message: "Dữ liệu gửi lên quá lớn (tối đa 12MB/file)." });
+          req.destroy();
           return;
         }
         chunks.push(chunk);
@@ -1319,7 +1592,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET") {
       const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
       const filePath = join(PUBLIC_DIR, normalize(rel));
-      if (!filePath.startsWith(PUBLIC_DIR) || !existsSync(filePath)) {
+      if (!(filePath === PUBLIC_DIR || filePath.startsWith(PUBLIC_DIR + sep)) || !existsSync(filePath)) {
         await serveFile(res, join(PUBLIC_DIR, "index.html"));
         return;
       }
@@ -1332,8 +1605,16 @@ const server = createServer(async (req, res) => {
   }
 });
 
+server.on("error", (e) => {
+  if (e?.code === "EADDRINUSE") {
+    console.error(`Không mở được app: cổng ${PORT} đang bị chương trình khác chiếm. Hãy đóng app StudyApp đang chạy (hoặc chương trình dùng cổng ${PORT}), hoặc đổi cổng bằng biến PORT rồi chạy lại.`);
+  } else {
+    console.error(`Không mở được app: ${e?.message ?? e}`);
+  }
+  process.exit(1);
+});
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`App học tập (bản local) đang chạy tại http://127.0.0.1:${server.address().port}`);
+  console.log(`StudyApp v${APP_VERSION} (bản local) đang chạy tại http://127.0.0.1:${server.address().port}`);
   console.log(`Dữ liệu lưu trong: ${DATA_DIR}`);
   console.log(settings.geminiApiKey
     ? `AI: ${settings.provider === "gemini" ? `Gemini · ${settings.geminiModel}` : `${BUILTIN_LABEL} · ${settings.ollamaModel}`}`
