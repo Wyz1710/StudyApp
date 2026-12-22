@@ -1,1 +1,17 @@
-{"dependencies":{"fflate":"0.8.2","unpdf":"1.4.0"},"description":"App học tập chạy local: upload tài liệu, tạo tóm tắt/mindmap/flashcard/quiz/bài tập/luyện thi bằng Gemini API hoặc Ollama, compiler trong app.","engines":{"node":">=20"},"name":"studyapp","private":true,"scripts":{"start":"node server.mjs"},"type":"module","version":"1.0.0"}
+{
+  "dependencies": {
+    "fflate": "0.8.2",
+    "unpdf": "1.4.0"
+  },
+  "description": "App học tập chạy local: upload tài liệu, tạo tóm tắt/mindmap/flashcard/quiz/bài tập/luyện thi bằng Gemini API hoặc Ollama, compiler trong app.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "studyapp",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "type": "module",
+  "version": "1.1.0"
+}

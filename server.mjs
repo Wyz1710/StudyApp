@@ -12,7 +12,8 @@ import { unzipSync, strFromU8 } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(ROOT, "data");
+// App desktop truyền STUDYAPP_DATA_DIR = thư mục userData để dữ liệu bền qua cập nhật.
+const DATA_DIR = process.env.STUDYAPP_DATA_DIR || join(ROOT, "data");
 const FILES_DIR = join(DATA_DIR, "files");
 const PUBLIC_DIR = join(ROOT, "public");
 mkdirSync(FILES_DIR, { recursive: true });
@@ -68,7 +69,7 @@ const GEMINI_MODELS = [
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const BUILTIN_LABEL = "Ollama (local)";
 const BUILTIN_DESC = "Model chạy trên máy bạn qua Ollama (cần cài Ollama + tải model). AI tích hợp Muse không chạy ngoài nền tảng Muse nên bản local dùng Ollama thay thế.";
-const KEY_STORAGE_NOTE = "Key lưu trong data/settings.json trên máy bạn (đã chặn commit Git bằng .gitignore), chỉ hiện 4 ký tự cuối, không nằm trong file backup.";
+const KEY_STORAGE_NOTE = "Key lưu trong settings.json ở thư mục dữ liệu của app trên máy bạn, chỉ hiện 4 ký tự cuối, không nằm trong file backup.";
 
 let settings = {
   provider: "gemini", geminiApiKey: "", geminiModel: DEFAULT_GEMINI_MODEL, fallback: true,
@@ -1332,7 +1333,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`App học tập (bản local) đang chạy tại http://127.0.0.1:${PORT}`);
+  console.log(`App học tập (bản local) đang chạy tại http://127.0.0.1:${server.address().port}`);
   console.log(`Dữ liệu lưu trong: ${DATA_DIR}`);
   console.log(settings.geminiApiKey
     ? `AI: ${settings.provider === "gemini" ? `Gemini · ${settings.geminiModel}` : `${BUILTIN_LABEL} · ${settings.ollamaModel}`}`
