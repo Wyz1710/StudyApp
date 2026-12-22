@@ -8,16 +8,16 @@ Feynman check và dashboard khái niệm hay sai.
 
 ## Cách 1 — App desktop Windows (khuyên dùng)
 
-Vào mục **Releases** của repo này, tải **`StudyApp-Setup-v1.4.1.exe`** và
+Vào mục **Releases** của repo này, tải **`StudyApp-Setup-v1.4.2.exe`** và
 cài như phần mềm bình thường: cài vào `%LOCALAPPDATA%\Programs\StudyApp`
 (không cần quyền admin), có shortcut **Start Menu** (gõ "StudyApp" trong
 Windows Search là thấy), shortcut Desktop tùy chọn lúc cài, và hiện trong
 **Control Panel / Settings > Apps** để gỡ cài đặt đàng hoàng. Gỡ cài đặt
 mặc định **giữ lại dữ liệu học** (app hỏi trước khi xóa).
 
-Ngoài ra còn `StudyApp-v1.4.1-win-portable.exe` (1 file bấm chạy, không
+Ngoài ra còn `StudyApp-v1.4.2-win-portable.exe` (1 file bấm chạy, không
 cài — bản này không có trong Start Menu/Control Panel) và
-`StudyApp-v1.4.1-win-x64.zip` (bản thư mục) cho ai thích dạng đó.
+`StudyApp-v1.4.2-win-x64.zip` (bản thư mục) cho ai thích dạng đó.
 
 App desktop **không cần cài Node.js**, không mở trình duyệt: cửa sổ app tự
 chứa toàn bộ giao diện, server chạy ngầm bên trong app. Dữ liệu (môn học,
@@ -43,7 +43,7 @@ tài liệu, flashcard, cài đặt AI + API key) lưu tại
 > cài đã chạy thật rồi mới đóng, ghi nhật ký tại `%APPDATA%\StudyApp\update.log`;
 > nếu cập nhật chưa thành công, lần mở sau app báo rõ và có nút "Chạy lại
 > bộ cài" (không phải tải lại). Nếu đang ở v1.3.0/v1.4.0 và tự cập nhật
-> không ăn, hãy tải `StudyApp-Setup-v1.4.1.exe` ở Releases và cài đè một
+> không ăn, hãy tải `StudyApp-Setup-v1.4.2.exe` ở Releases và cài đè một
 > lần thủ công — dữ liệu học giữ nguyên, các lần sau tự cập nhật bình thường.
 
 Cần mạng internet khi dùng Gemini API và khi chạy code (compiler chạy trên
@@ -155,3 +155,17 @@ StudyApp/
 ```
 
 Đóng gói app desktop từ source: xem `desktop/README.md`.
+
+
+## Provider AI & tốc độ (v1.4.2)
+
+- **Ưu tiên tốc độ** (mặc định bật trong Cài đặt AI): Gemini dùng Flash-Lite
+  cho mọi việc vì quota Flash free rất thấp; provider khác dùng model nhanh
+  cho việc nhẹ. Hết quota/429 tự chuyển Flash-Lite rồi provider dự phòng.
+- Provider bổ sung: **Groq**, **OpenRouter (free)**, **Cloudflare Workers
+  AI**, **Cerebras (dùng thử $5/30 ngày, cần thẻ — không free vĩnh viễn)**,
+  **Claude (Anthropic API trả phí theo usage, key riêng; không phải gói
+  Muse)** và **Custom OpenAI-compatible**. Mỗi provider có key riêng lưu
+  trên máy, trạng thái active/lỗi, link lấy key và ghi chú giới hạn.
+- Thứ tự dự phòng chỉnh được trong Cài đặt AI; kết quả ghi rõ provider/model
+  thực tế. Nội dung generate được rút gọn, khử trùng và hậu kiểm tự động.

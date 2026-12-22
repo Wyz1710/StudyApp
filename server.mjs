@@ -30,7 +30,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.1";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.2";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -98,8 +98,74 @@ const KEY_STORAGE_NOTE = "Key lưu trong settings.json ở thư mục dữ liệ
 
 const rawSettings = loadJson(SETTINGS_PATH, {});
 const strSetting = (v, dflt) => (typeof v === "string" && v ? v : dflt);
+
+// Provider OpenAI-compatible (free/trial/custom). chunkChars/concurrency
+// thích ứng giới hạn từng provider: tài liệu không bị cắt, chỉ chia nhỏ hơn.
+const OPENAI_PROVIDERS = {
+  groq: { label: "Groq", baseUrl: "https://api.groq.com/openai/v1",
+    keyUrl: "https://console.groq.com/keys",
+    limits: "Free: 8K token/phút, 200K token/ngày mỗi model — chunk nhỏ, chạy tuần tự.",
+    defaultModel: "openai/gpt-oss-120b", fastModel: "openai/gpt-oss-20b",
+    models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+    chunkChars: 12000, concurrency: 1, maxOutputTokens: 8192 },
+  openrouter: { label: "OpenRouter (free)", baseUrl: "https://openrouter.ai/api/v1",
+    keyUrl: "https://openrouter.ai/keys",
+    limits: "Model :free: 20 request/phút, 50 request/ngày (1.000/ngày nếu đã mua ≥$10 credit).",
+    defaultModel: "openrouter/free", fastModel: "openrouter/free",
+    models: ["openrouter/free"],
+    chunkChars: 45000, concurrency: 2, maxOutputTokens: 8192 },
+  cloudflare: { label: "Cloudflare Workers AI", baseUrl: "",
+    keyUrl: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+    limits: "Free: 10.000 Neurons/ngày. Cần Account ID + API token Workers AI.",
+    defaultModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    fastModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    models: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/openai/gpt-oss-120b"],
+    chunkChars: 30000, concurrency: 3, maxOutputTokens: 8192, needsAccountId: true },
+  cerebras: { label: "Cerebras (dùng thử)", baseUrl: "https://api.cerebras.ai/v1",
+    keyUrl: "https://cloud.cerebras.ai",
+    limits: "KHÔNG free vĩnh viễn: $5 credit dùng thử 30 ngày, cần thêm thẻ thanh toán.",
+    defaultModel: "gpt-oss-120b", fastModel: "qwen-3.8-27b",
+    models: ["gpt-oss-120b", "qwen-3.8-27b"],
+    chunkChars: 40000, concurrency: 3, maxOutputTokens: 16384 },
+  claude: { label: "Claude (Anthropic API)", baseUrl: "https://api.anthropic.com/v1",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    limits: "API TRẢ PHÍ theo usage, không phải gói Muse/AI tích hợp Muse (chỉ có trong bản Muse). Desktop dùng Claude qua API key riêng bạn tự dán.",
+    defaultModel: "claude-sonnet-5-5", fastModel: "claude-haiku-5-5",
+    models: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"],
+    chunkChars: 40000, concurrency: 3, maxOutputTokens: 16384, anthropic: true },
+  custom: { label: "Custom (OpenAI-compatible)", baseUrl: "",
+    keyUrl: "", limits: "Tự nhập base URL + key + model của provider bất kỳ.",
+    defaultModel: "", fastModel: "", models: [],
+    chunkChars: 30000, concurrency: 3, maxOutputTokens: 8192, needsBaseUrl: true },
+};
+const PROVIDER_IDS = ["gemini", ...Object.keys(OPENAI_PROVIDERS), "builtin"];
+const LIGHT_KINDS = new Set(["flashcards", "quiz", "mindmap", "conceptmap",
+  "exercises", "qa", "feynman", "cheatsheet"]);
+function providerProfile(id) {
+  if (id === "gemini") return { chunkChars: 28000, concurrency: 5, corpusCap: 3600000 };
+  if (id === "builtin") return { chunkChars: 45000, concurrency: 1, corpusCap: 56000 };
+  const preset = OPENAI_PROVIDERS[id];
+  return { chunkChars: preset.chunkChars, concurrency: preset.concurrency, corpusCap: 3600000 };
+}
+const rawProviders = (rawSettings?.providers && typeof rawSettings.providers === "object")
+  ? rawSettings.providers : {};
+const cleanProviderCfg = (id) => {
+  const raw = (rawProviders[id] && typeof rawProviders[id] === "object") ? rawProviders[id] : {};
+  return {
+    apiKey: strSetting(raw.apiKey, ""),
+    model: strSetting(raw.model, OPENAI_PROVIDERS[id].defaultModel),
+    baseUrl: strSetting(raw.baseUrl, ""),
+    accountId: strSetting(raw.accountId, ""),
+    lastTest: (raw.lastTest && typeof raw.lastTest === "object") ? raw.lastTest : null,
+  };
+};
 let settings = {
-  provider: rawSettings?.provider === "builtin" ? "builtin" : "gemini",
+  provider: PROVIDER_IDS.includes(rawSettings?.provider) ? rawSettings.provider : "gemini",
+  speedPriority: rawSettings?.speedPriority !== false,
+  providers: Object.fromEntries(Object.keys(OPENAI_PROVIDERS).map((id) => [id, cleanProviderCfg(id)])),
+  fallbackOrder: Array.isArray(rawSettings?.fallbackOrder)
+    ? [...new Set(rawSettings.fallbackOrder.filter((id) => PROVIDER_IDS.includes(id)))]
+    : ["gemini", "groq", "openrouter", "cloudflare", "cerebras", "claude", "custom", "builtin"],
   geminiApiKey: strSetting(rawSettings?.geminiApiKey, ""),
   geminiModel: /^[a-z0-9][a-z0-9.\-]*$/.test(rawSettings?.geminiModel ?? "") ? rawSettings.geminiModel : DEFAULT_GEMINI_MODEL,
   fallback: rawSettings?.fallback !== false,
@@ -135,11 +201,68 @@ function recordGeminiTest(key, model, ok, message) {
     message: String(message ?? "").slice(0, 300) };
   saveSettings();
 }
+function providerConfigured(id) {
+  if (id === "gemini") return Boolean(settings.geminiApiKey);
+  if (id === "builtin") return true;
+  const cfg = settings.providers[id];
+  const preset = OPENAI_PROVIDERS[id];
+  if (!cfg?.apiKey || !cfg.model) return false;
+  if (preset.needsAccountId && !cfg.accountId) return false;
+  if (preset.needsBaseUrl && !cfg.baseUrl) return false;
+  return true;
+}
+function providerModelOf(id) {
+  if (id === "gemini") return settings.geminiModel;
+  if (id === "builtin") return settings.ollamaModel;
+  return settings.providers[id]?.model ?? "";
+}
+function providerLabelText(id) {
+  if (id === "gemini") return "Gemini";
+  if (id === "builtin") return "Ollama";
+  return OPENAI_PROVIDERS[id]?.label ?? id;
+}
+function providerStatus(id) {
+  if (id === "gemini") return geminiApiStatus();
+  if (id === "builtin") {
+    const active = settings.provider === "builtin";
+    return { state: active ? "active" : "saved_not_selected",
+      label: active ? "ĐANG ACTIVE" : "LOCAL — CHƯA CHỌN",
+      hasKey: true, keyHint: "", provider: id, model: settings.ollamaModel, lastTest: null };
+  }
+  const cfg = settings.providers[id];
+  const hasKey = Boolean(cfg.apiKey);
+  const keyHint = hasKey ? `••••${cfg.apiKey.slice(-4)}` : "";
+  const last = cfg.lastTest;
+  const lastMatches = Boolean(last && hasKey && last.keyHint === keyHint);
+  let state, label;
+  if (!hasKey) { state = "no_key"; label = "CHƯA CÓ KEY"; }
+  else if (lastMatches && last.ok === false) { state = "error"; label = "KEY LỖI"; }
+  else if (settings.provider === id) { state = "active"; label = "ĐANG ACTIVE"; }
+  else { state = "saved_not_selected"; label = "ĐÃ LƯU KEY — CHƯA CHỌN"; }
+  return { state, label, hasKey, keyHint, provider: id, model: cfg.model,
+    configured: providerConfigured(id),
+    lastTest: lastMatches ? { at: last.at ?? "", ok: Boolean(last.ok),
+      message: String(last.message ?? "").slice(0, 300), model: last.model ?? "" } : null };
+}
 function settingsView(message = "") {
   const apiStatus = geminiApiStatus();
   return {
     provider: settings.provider, geminiModel: settings.geminiModel, fallback: settings.fallback,
+    speedPriority: settings.speedPriority, fallbackOrder: settings.fallbackOrder,
     hasKey: apiStatus.hasKey, keyHint: apiStatus.keyHint, apiStatus,
+    primaryStatus: providerStatus(settings.provider),
+    primaryLabel: providerLabelText(settings.provider),
+    primaryModel: providerModelOf(settings.provider),
+    providers: Object.entries(OPENAI_PROVIDERS).map(([id, preset]) => ({
+      id, label: preset.label, keyUrl: preset.keyUrl, limits: preset.limits,
+      models: preset.models, fastModel: preset.fastModel,
+      needsAccountId: Boolean(preset.needsAccountId),
+      needsBaseUrl: Boolean(preset.needsBaseUrl),
+      model: settings.providers[id].model,
+      baseUrl: settings.providers[id].baseUrl,
+      accountId: settings.providers[id].accountId,
+      status: providerStatus(id),
+    })),
     builtinLabel: BUILTIN_LABEL, builtinDesc: BUILTIN_DESC, keyStorageNote: KEY_STORAGE_NOTE,
     models: GEMINI_MODELS, message,
   };
@@ -227,7 +350,7 @@ function geminiThinkingConfig(model, level = "low") {
 function geminiMaxOutputTokens(kind, count) {
   const n = Math.min(60, Math.max(1, Math.floor(Number(count)) || 12));
   const byKind = {
-    test: 512, ocr: 8192, qa: 8192, feynman: 8192, summary: 16384,
+    test: 1024, ocr: 8192, qa: 8192, feynman: 8192, summary: 16384,
     mindmap: 16384, conceptmap: 16384, cheatsheet: 12288,
     flashcards: Math.min(32768, 4096 + n * 700),
     quiz: Math.min(32768, 4096 + n * 900),
@@ -294,8 +417,10 @@ async function geminiOnce(prompt, { jsonSchema = null, images = [], apiKey, mode
     if (!res.ok) {
       const bodyText = await res.text().catch(() => "");
       const err = new AiError(geminiErrorMessage(res.status, bodyText, model, apiKey));
-      err.kind = "http"; err.httpStatus = res.status; err.model = model;
-      err.retryable = res.status >= 500;
+      err.kind = res.status === 429 ? "rate_limit" : "http";
+      err.httpStatus = res.status; err.model = model;
+      err.retryable = res.status >= 500 || res.status === 429;
+      err.retryAfterSec = Number(res.headers.get("retry-after")) || 0;
       throw err;
     }
     let text = "";
@@ -378,6 +503,11 @@ async function geminiOnce(prompt, { jsonSchema = null, images = [], apiKey, mode
       err.kind = "blocked"; err.model = model;
       throw err;
     }
+    if (kind === "test" && finishReason === "MAX_TOKENS") {
+      // Model reasoning nghĩ dài chạm trần output: key/model đã xác thực được.
+      return { text: text || "OK", modelUsed: model, finishReason,
+        elapsedMs: Date.now() - startedAt };
+    }
     if (!text.trim() || finishReason === "MAX_TOKENS") {
       const err = new AiError(finishReason === "MAX_TOKENS"
         ? `Gemini dừng vì chạm giới hạn độ dài đầu ra (model ${model}).`
@@ -423,10 +553,14 @@ async function geminiCompleteInner(prompt, opts = {}) {
       return { ...out, attempts: attempt, elapsedMs: Date.now() - startedAt };
     } catch (e) {
       lastError = e;
-      const canRetry = attempt < maxAttempts && (e?.retryable || e?.kind === "max_tokens");
+      const canRetry = attempt < maxAttempts && (e?.retryable || e?.kind === "max_tokens")
+        && !(e?.kind === "rate_limit" && !(e.retryAfterSec > 0 && e.retryAfterSec <= 10));
       if (!canRetry) break;
+      if (e?.kind === "rate_limit") opts.onRateLimit?.();
       setAiProgress({ phase: `Gemini lỗi (${e.kind ?? "lỗi"}), đang tự thử lại…`, attempt: attempt + 1 });
-      await new Promise((r) => setTimeout(r, 800));
+      const backoff = e?.kind === "rate_limit"
+        ? Math.min(20000, Math.max(2500, (e.retryAfterSec || 0) * 1000)) : 800;
+      await new Promise((r) => setTimeout(r, backoff));
     }
   }
   if (lastError && maxAttempts > 1 && lastError.retryable) {
@@ -499,6 +633,219 @@ function validateShape(value, jsonSchema) {
   return "";
 }
 
+function providerBaseUrl(id, cfgOverride = null) {
+  const envBase = process.env[`STUDYAPP_PROVIDER_BASE_${id.toUpperCase()}`];
+  if (envBase) return envBase.replace(/\/$/, "");
+  const cfg = cfgOverride ?? settings.providers[id];
+  const preset = OPENAI_PROVIDERS[id];
+  if (id === "cloudflare") {
+    return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai/v1`;
+  }
+  return (cfg.baseUrl || preset.baseUrl).replace(/\/$/, "");
+}
+function openAiErrorMessage(id, status, bodyText, model, apiKey) {
+  const label = providerLabelText(id);
+  let detail = "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    detail = parsed?.error?.message ?? parsed?.errors?.[0]?.message ?? "";
+  } catch { /* ignore */ }
+  detail = sanitizeAiDetail(detail, apiKey);
+  if (status === 401 || status === 403) {
+    return `${label} từ chối API key (HTTP ${status} — key sai/thiếu quyền). Dán lại key đúng trong Cài đặt AI.`;
+  }
+  if (status === 404) return `${label}: model "${model}" hoặc endpoint không tồn tại (HTTP 404). Kiểm tra model/base URL trong Cài đặt AI.`;
+  if (status === 429) return `${label} hết quota/giới hạn tốc độ (HTTP 429). App sẽ chuyển provider dự phòng nếu có.`;
+  if (status >= 500) return `Máy chủ ${label} lỗi tạm thời (HTTP ${status})${detail ? `: ${detail}` : ""}.`;
+  return `${label} trả lỗi HTTP ${status}${detail ? `: ${detail}` : ""}.`;
+}
+// Chat Completions OpenAI-compatible, streaming SSE; response_format
+// json_schema nếu provider hỗ trợ (400 thì caller thử lại không schema).
+async function openAiComplete(id, prompt, { jsonSchema = null, model, apiKey,
+  cfgOverride = null, maxOutputTokens = 8192, kind = "", onRateLimit = null } = {}) {
+  const preset = OPENAI_PROVIDERS[id];
+  const baseUrl = providerBaseUrl(id, cfgOverride);
+  if (!baseUrl) throw new AiError(`${preset.label}: chưa nhập base URL trong Cài đặt AI.`);
+  const startedAt = Date.now();
+  setAiProgress({ active: true, provider: id, model, kind, attempt: 1,
+    startedAt, lastChunkAt: startedAt, charsReceived: 0,
+    phase: `đang chờ ${preset.label} trả dữ liệu` });
+  const body = {
+    model, stream: true,
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: Math.min(maxOutputTokens, preset.maxOutputTokens),
+  };
+  if (/gpt-oss/i.test(model)) body.reasoning_effort = "low";
+  if (jsonSchema) {
+    body.response_format = { type: "json_schema",
+      json_schema: { name: "studyapp", schema: jsonSchema, strict: false } };
+  }
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(300_000),
+    });
+  } catch (e) {
+    const err = new AiError(`Không kết nối được tới ${preset.label} (lỗi mạng: ${sanitizeAiDetail(e?.cause?.code ?? e?.message ?? e, apiKey)}).`);
+    err.kind = e?.name === "TimeoutError" ? "timeout" : "network";
+    err.retryable = true; err.model = model;
+    throw err;
+  }
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    const err = new AiError(openAiErrorMessage(id, res.status, bodyText, model, apiKey));
+    err.kind = res.status === 429 ? "rate_limit" : "http";
+    err.httpStatus = res.status; err.model = model;
+    err.retryable = res.status >= 500 || res.status === 429;
+    if (res.status === 429) onRateLimit?.();
+    throw err;
+  }
+  let text = "";
+  let finishReason = "";
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("text/event-stream") && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const absorbLine = (line) => {
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") return;
+      try {
+        const data = JSON.parse(payload);
+        finishReason = data?.choices?.[0]?.finish_reason ?? finishReason;
+        const piece = data?.choices?.[0]?.delta?.content ?? "";
+        if (piece) {
+          text += piece;
+          setAiProgress({ charsReceived: text.length, lastChunkAt: Date.now(),
+            phase: `đang nhận dữ liệu từ ${preset.label}` });
+        }
+      } catch { /* chunk SSE hỏng: bỏ qua */ }
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        absorbLine(buffer.slice(0, idx).trim());
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    absorbLine(buffer.trim());
+  } else {
+    const data = await res.json().catch(() => null);
+    text = data?.choices?.[0]?.message?.content ?? "";
+    finishReason = data?.choices?.[0]?.finish_reason ?? finishReason;
+  }
+  if (kind === "test" && finishReason === "length") {
+    return { text: text || "OK", modelUsed: model, finishReason,
+      elapsedMs: Date.now() - startedAt };
+  }
+  if (!text.trim()) {
+    const err = new AiError(`${preset.label} không trả nội dung (model ${model}).`);
+    err.kind = "empty"; err.retryable = true; err.model = model;
+    throw err;
+  }
+  return { text, modelUsed: model, elapsedMs: Date.now() - startedAt };
+}
+
+// Anthropic Messages API: streaming SSE, structured output qua
+// output_config.format (400 thì caller thử lại bằng prompt JSON).
+async function anthropicComplete(prompt, { jsonSchema = null, images = [], model, apiKey,
+  maxOutputTokens = 16384, kind = "", onRateLimit = null } = {}) {
+  const baseUrl = (process.env.STUDYAPP_PROVIDER_BASE_CLAUDE
+    || "https://api.anthropic.com/v1").replace(/\/$/, "");
+  const startedAt = Date.now();
+  setAiProgress({ active: true, provider: "claude", model, kind, attempt: 1,
+    startedAt, lastChunkAt: startedAt, charsReceived: 0, phase: "đang chờ Claude trả dữ liệu" });
+  const content = [{ type: "text", text: prompt }];
+  for (const img of images) {
+    content.push({ type: "image", source: { type: "base64",
+      media_type: img.mimeType, data: img.dataBase64 } });
+  }
+  const body = { model, max_tokens: Math.min(maxOutputTokens, 32768), stream: true,
+    messages: [{ role: "user", content }] };
+  if (jsonSchema) body.output_config = { format: { type: "json_schema", schema: jsonSchema } };
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": apiKey,
+        "anthropic-version": "2026-10-21" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(300_000),
+    });
+  } catch (e) {
+    const err = new AiError(`Không kết nối được tới Claude API (lỗi mạng: ${sanitizeAiDetail(e?.cause?.code ?? e?.message ?? e, apiKey)}).`);
+    err.kind = e?.name === "TimeoutError" ? "timeout" : "network";
+    err.retryable = true; err.model = model; throw err;
+  }
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    let detail = "";
+    try { detail = JSON.parse(bodyText)?.error?.message ?? ""; } catch { /* ignore */ }
+    detail = sanitizeAiDetail(detail, apiKey);
+    const err = new AiError(res.status === 401 || res.status === 403
+      ? "Claude API từ chối API key (key sai/thiếu quyền). Dán lại key từ Anthropic Console trong Cài đặt AI."
+      : res.status === 404 ? `Model Claude "${model}" không tồn tại (HTTP 404). Chọn model khác trong Cài đặt AI.`
+      : res.status === 429 ? "Claude API bị giới hạn tốc độ/hết credit (HTTP 429). App sẽ chuyển provider dự phòng nếu có."
+      : `Claude API trả lỗi HTTP ${res.status}${detail ? `: ${detail}` : ""}.`);
+    err.kind = res.status === 429 ? "rate_limit" : "http";
+    err.httpStatus = res.status; err.model = model;
+    err.retryable = res.status >= 500 || res.status === 429;
+    if (res.status === 429) onRateLimit?.();
+    throw err;
+  }
+  let text = "";
+  let stopReason = "";
+  if ((res.headers.get("content-type") ?? "").includes("text/event-stream") && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const absorb = (line) => {
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (!payload) return;
+      try {
+        const data = JSON.parse(payload);
+        if (data?.type === "message_delta") stopReason = data.delta?.stop_reason ?? stopReason;
+        const piece = data?.type === "content_block_delta" ? (data.delta?.text ?? "") : "";
+        if (piece) {
+          text += piece;
+          setAiProgress({ charsReceived: text.length, lastChunkAt: Date.now(),
+            phase: "đang nhận dữ liệu từ Claude" });
+        }
+      } catch { /* bỏ qua */ }
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        absorb(buffer.slice(0, idx).trim());
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    absorb(buffer.trim());
+  } else {
+    const data = await res.json().catch(() => null);
+    text = (data?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("");
+    stopReason = data?.stop_reason ?? stopReason;
+  }
+  if (kind === "test" && stopReason === "max_tokens") {
+    return { text: text || "OK", modelUsed: model, elapsedMs: Date.now() - startedAt };
+  }
+  if (!text.trim()) {
+    const err = new AiError(`Claude không trả nội dung (model ${model}).`);
+    err.kind = "empty"; err.retryable = true; err.model = model; throw err;
+  }
+  return { text, modelUsed: model, elapsedMs: Date.now() - startedAt };
+}
+
 async function providerComplete(provider, prompt, jsonSchema, images, aiOpts = {}) {
   let lastProblem = "";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -508,22 +855,56 @@ async function providerComplete(provider, prompt, jsonSchema, images, aiOpts = {
     let modelUsed = "";
     try {
       const opts = { jsonSchema: attempt === 0 ? jsonSchema : null, images };
+      const light = settings.speedPriority
+        && (provider === "gemini" || LIGHT_KINDS.has(aiOpts.kind ?? ""));
       if (provider === "gemini") {
         const out = await geminiComplete(fullPrompt, {
           ...opts, kind: aiOpts.kind ?? "", count: aiOpts.count,
+          model: light || aiOpts._forceLite ? GEMINI_LITE_MODEL : settings.geminiModel,
           thinkingLevel: attempt === 0 ? (aiOpts.thinkingLevel ?? "low") : "low",
           maxOutputTokens: aiOpts.maxOutputTokens ?? geminiMaxOutputTokens(aiOpts.kind, aiOpts.count),
-          stream: true,
+          stream: true, onRateLimit: aiOpts.onRateLimit,
         });
         text = out.text; modelUsed = out.modelUsed;
-      } else {
+      } else if (provider === "claude") {
+        const cfg = settings.providers.claude;
+        const model = light ? OPENAI_PROVIDERS.claude.fastModel : cfg.model;
+        const out = await anthropicComplete(fullPrompt, {
+          jsonSchema: opts.jsonSchema, images, model, apiKey: cfg.apiKey,
+          maxOutputTokens: aiOpts.maxOutputTokens ?? geminiMaxOutputTokens(aiOpts.kind, aiOpts.count),
+          kind: aiOpts.kind ?? "", onRateLimit: aiOpts.onRateLimit,
+        });
+        text = out.text; modelUsed = out.modelUsed;
+      } else if (provider === "builtin") {
         text = await ollamaRawText(fullPrompt, opts);
         modelUsed = settings.ollamaModel;
+      } else {
+        if (images.length) {
+          const err = new AiError(`${providerLabelText(provider)} chưa hỗ trợ đọc ảnh trong app; OCR cần Gemini hoặc Ollama.`);
+          err.kind = "unsupported"; throw err;
+        }
+        const cfg = settings.providers[provider];
+        const preset = OPENAI_PROVIDERS[provider];
+        const model = light && preset.fastModel ? preset.fastModel : cfg.model;
+        const out = await openAiComplete(provider, fullPrompt, {
+          jsonSchema: opts.jsonSchema, model, apiKey: cfg.apiKey,
+          maxOutputTokens: aiOpts.maxOutputTokens ?? geminiMaxOutputTokens(aiOpts.kind, aiOpts.count),
+          kind: aiOpts.kind ?? "", onRateLimit: aiOpts.onRateLimit,
+        });
+        text = out.text; modelUsed = out.modelUsed;
       }
     } catch (e) {
       if (attempt === 0 && e?.httpStatus === 400 && jsonSchema && !e.message.includes("API key")) {
         lastProblem = "API từ chối JSON schema";
         continue;
+      }
+      // Gemini Flash hết quota: chuyển Flash-Lite ngay, không retry model cũ.
+      if (provider === "gemini" && e?.kind === "rate_limit"
+        && settings.geminiModel !== GEMINI_LITE_MODEL && !aiOpts._liteTried) {
+        setAiProgress({ phase: "Gemini Flash hết quota, đã chuyển Flash-Lite…" });
+        const out = await providerComplete(provider, prompt, jsonSchema, images,
+          { ...aiOpts, _liteTried: true, _forceLite: true });
+        return { ...out, note: "Gemini Flash hết quota hôm nay, đã chuyển Flash-Lite" };
       }
       throw e;
     }
@@ -536,7 +917,7 @@ async function providerComplete(provider, prompt, jsonSchema, images, aiOpts = {
     } catch (e) {
       lastProblem = e.message.slice(0, 200);
       if (attempt === 1) {
-        throw new AiError(`${provider === "gemini" ? "Gemini" : "Ollama"} trả JSON không đúng cấu trúc sau 2 lần thử. Thử lại, giảm số lượng, hoặc đổi model/provider.`);
+        throw new AiError(`${providerLabelText(provider)} trả JSON không đúng cấu trúc sau 2 lần thử. Thử lại, giảm số lượng, hoặc đổi model/provider.`);
       }
     }
   }
@@ -544,29 +925,42 @@ async function providerComplete(provider, prompt, jsonSchema, images, aiOpts = {
 }
 
 const providerLabelOf = (provider, modelUsed = "") =>
-  provider === "gemini" ? `Gemini · ${modelUsed || settings.geminiModel}`
-    : `Ollama · ${modelUsed || settings.ollamaModel}`;
+  `${providerLabelText(provider)} · ${modelUsed || providerModelOf(provider)}`;
 
 async function aiComplete(prompt, jsonSchema, images = [], aiOpts = {}) {
-  const primary = settings.provider === "gemini" ? "gemini" : "builtin";
-  if (primary === "gemini" && !settings.geminiApiKey) {
-    throw new Error("Đang chọn Gemini API nhưng chưa có API key. Vào Cài đặt AI dán key của bạn, hoặc chuyển sang Ollama (local).");
+  const primary = settings.provider;
+  if (!providerConfigured(primary)) {
+    throw new Error(`Đang chọn ${providerLabelText(primary)} nhưng chưa cấu hình đủ (key/model). Vào Cài đặt AI nhập key, hoặc chọn provider khác.`);
   }
-  try {
-    const out = await providerComplete(primary, prompt, jsonSchema, images, aiOpts);
-    return { data: out.data, modelUsed: out.modelUsed,
-      label: providerLabelOf(primary, out.modelUsed), fellBack: false, fallbackReason: "" };
-  } catch (e) {
-    const reason = e?.message ?? String(e);
-    if (!settings.fallback) throw new Error(reason);
-    const other = primary === "gemini" ? "builtin" : "gemini";
-    if (other === "gemini" && !settings.geminiApiKey) throw new Error(reason);
-    const out = await providerComplete(other, prompt, jsonSchema, images, aiOpts);
-    return { data: out.data, modelUsed: out.modelUsed,
-      label: providerLabelOf(other, out.modelUsed), fellBack: true, fallbackReason: reason };
+  const chain = settings.fallback
+    ? [primary, ...settings.fallbackOrder.filter((id) => id !== primary && providerConfigured(id))]
+    : [primary];
+  const reasons = [];
+  for (let i = 0; i < chain.length; i++) {
+    const provider = chain[i];
+    try {
+      const out = await providerComplete(provider, prompt, jsonSchema, images, aiOpts);
+      return { data: out.data, modelUsed: out.modelUsed, providerUsed: provider,
+        label: providerLabelOf(provider, out.modelUsed),
+        fellBack: i > 0 || Boolean(out.note),
+        fallbackReason: [out.note, ...reasons].filter(Boolean).join(" | ") };
+    } catch (e) {
+      reasons.push(`${providerLabelText(provider)}: ${e?.message ?? String(e)}`);
+      if (i === chain.length - 1) {
+        throw new Error(chain.length > 1
+          ? `Tất cả provider đã cấu hình đều lỗi — ${reasons.join(" | ")}`
+          : reasons[0]);
+      }
+      setAiProgress({ phase: `${providerLabelText(provider)} lỗi, chuyển ${providerLabelText(chain[i + 1])}…` });
+    }
   }
+  throw new Error("AI không trả được nội dung.");
 }
-const fallbackNote = (r) => (r.fellBack ? ` Provider chính lỗi nên đã dùng ${r.label} thay thế (${r.fallbackReason})` : "");
+const fallbackNote = (r) => (r.fellBack
+  ? (r.fallbackReason.includes("hết quota")
+    ? ` ${r.fallbackReason} (${r.label}).`
+    : ` Đã chuyển dự phòng sang ${r.label} (${r.fallbackReason.replace(/ App sẽ chuyển provider dự phòng nếu có\.?/g, "")})`)
+  : "");
 
 /* ---------------- trích xuất tài liệu ---------------- */
 
@@ -723,7 +1117,7 @@ function basePrompt(courseName, depth, corpus) {
     depth === "faithful" ? "Bám sát tài liệu tuyệt đối, không thêm kiến thức ngoài."
     : depth === "expanded" ? "Giải thích mở rộng cho hiểu sâu, vẫn ghi nguồn phần lấy từ tài liệu."
     : "Tách rõ phần từ tài liệu (kèm nguồn) và giải thích thêm.";
-  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. Giải thích tiếng Việt, giữ thuật ngữ Anh. ${depthRule} Mỗi mục gắn nguồn "tên file · trang N" từ marker [Nguồn: ...], không bịa nguồn/nội dung. Ưu tiên định nghĩa, thuật toán, độ phức tạp, code.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
+  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. Viết tiếng Việt dễ hiểu, giữ thuật ngữ Anh gốc kèm dịch Việt ở lần nhắc đầu. ${depthRule} Mỗi mục gắn nguồn đúng "tên file · trang N" từ marker [Nguồn: ...]; không bịa nguồn/nội dung; ý ngoài tài liệu phải ghi rõ là giải thích thêm. CHỈ giữ ý thi được: bỏ mở bài/kết bài, câu chuyển đoạn, lặp ý, dẫn dắt; mỗi trường càng ngắn càng tốt mà vẫn đủ ý.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
 }
 
 // Chia TOÀN BỘ tài liệu thành chunk để chạy song song — phủ 100%, không bỏ
@@ -802,52 +1196,193 @@ const GEN_LABEL = {
 };
 
 
-function mergeChunkPayloads(type, payloads, count) {
-  const dedupe = (items, keyFn) => {
-    const seen = new Set(); const out = [];
-    for (const item of items) {
-      const key = String(keyFn(item) ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-      if (!key || seen.has(key)) continue;
-      seen.add(key); out.push(item);
+/* ---- Hậu kiểm nội dung generate: cắt thừa, khử trùng, loại mục hỏng ----
+   Rẻ (không gọi AI lại): chuẩn hóa text, so trùng gần đúng bằng Jaccard
+   trên tập từ, giới hạn độ dài từng trường, kiểm tra tính hợp lệ. */
+const GEN_QUALITY_VERSION = "q2-concise";
+const cleanStr = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+const normKey = (v) => cleanStr(v).toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d")
+  .replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+function nearDuplicate(a, b) {
+  const A = new Set(normKey(a).split(" ").filter((w) => w.length > 1));
+  const B = new Set(normKey(b).split(" ").filter((w) => w.length > 1));
+  if (!A.size || !B.size) return normKey(a) === normKey(b);
+  let inter = 0;
+  for (const w of A) if (B.has(w)) inter++;
+  // Jaccard cho trùng tương đương; overlap cho câu dài hơn nhưng chứa trọn
+  // ý câu ngắn (vd thêm "trong chương trình đa luồng").
+  return inter / (A.size + B.size - inter) >= 0.65
+    || (Math.min(A.size, B.size) >= 4 && inter / Math.min(A.size, B.size) >= 0.85);
+}
+function dedupeNear(items, keyFn) {
+  const kept = []; const keys = [];
+  for (const item of items) {
+    const key = keyFn(item);
+    if (!cleanStr(key)) continue;
+    if (keys.some((k) => nearDuplicate(k, key))) continue;
+    keys.push(key); kept.push(item);
+  }
+  return kept;
+}
+// Trộn vòng tròn giữa các chunk để độ phủ cân bằng, không dồn chương đầu.
+function interleave(payloads, pick) {
+  const lists = payloads.map((p) => pick(p) ?? []);
+  const out = [];
+  for (let i = 0; lists.some((l) => i < l.length); i++) {
+    for (const l of lists) if (i < l.length) out.push(l[i]);
+  }
+  return out;
+}
+const capText = (v, max) => {
+  const t = cleanStr(v);
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const at = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf(" "));
+  return (at > max * 0.55 ? cut.slice(0, at + 1) : cut).trim();
+};
+function validQuestion(q, { exam = false } = {}) {
+  if (!q || cleanStr(q.question).length < 8 || cleanStr(q.question).length > 600) return false;
+  if (cleanStr(q.explanation).length < 4) return false;
+  const opts = Array.isArray(q.options) ? q.options.map(cleanStr) : [];
+  if (q.kind === "mcq") {
+    return opts.length === 4 && new Set(opts.map(normKey)).size === 4
+      && opts.every((o) => o && o.length <= 220)
+      && Number.isInteger(q.answerIndex) && q.answerIndex >= 0 && q.answerIndex < 4;
+  }
+  if (q.kind === "tf") {
+    return opts.length >= 2 && Number.isInteger(q.answerIndex)
+      && q.answerIndex >= 0 && q.answerIndex < opts.length;
+  }
+  if (q.kind === "short" || (exam && q.kind === "essay")) return cleanStr(q.answerText).length >= 4;
+  if (exam && q.kind === "code") return Array.isArray(q.tests) && q.tests.length >= 1;
+  return false;
+}
+function cleanQuestion(q) {
+  return { ...q, question: capText(q.question, 600),
+    options: (Array.isArray(q.options) ? q.options : []).map((o) => capText(o, 220)),
+    answerText: capText(q.answerText, 700), explanation: capText(q.explanation, 420),
+    concept: capText(q.concept, 80), source: cleanStr(q.source) };
+}
+function cleanPayload(type, payload, count) {
+  if (!payload || typeof payload !== "object") return payload;
+  switch (type) {
+    case "flashcards": {
+      const cards = (payload.cards ?? []).filter((c) => {
+        const front = cleanStr(c.front), back = cleanStr(c.back);
+        if (front.length < 4 || front.length > 260 || back.length < 2 || back.length > 460) return false;
+        // Mặt trước lộ đáp án (trừ cloze có ___) thì loại.
+        if (!front.includes("___") && back.length >= 12
+          && normKey(front).includes(normKey(back))) return false;
+        return true;
+      }).map((c) => ({ ...c, front: capText(c.front, 260), back: capText(c.back, 460),
+        concept: capText(c.concept, 80), source: cleanStr(c.source) }));
+      return { cards: dedupeNear(cards, (c) => `${c.front} ${c.concept ?? ""}`).slice(0, count) };
     }
-    return out;
-  };
+    case "quiz": {
+      const qs = (payload.questions ?? []).filter((q) => validQuestion(q)).map(cleanQuestion);
+      return { ...payload, questions: dedupeNear(qs, (q) => q.question).slice(0, count) };
+    }
+    case "exam": {
+      const qs = (payload.questions ?? []).filter((q) => validQuestion(q, { exam: true }))
+        .map((q) => ({ ...cleanQuestion(q), weekLabel: capText(q.weekLabel, 80) }));
+      const kept = dedupeNear(qs, (q) => q.question).slice(0, count);
+      if (kept.length) {
+        const each = Math.round((10 / kept.length) * 100) / 100;
+        kept.forEach((q) => { q.points = each; });
+      }
+      return { ...payload, questions: kept };
+    }
+    case "exercises": {
+      const exs = (payload.exercises ?? []).filter((e) => {
+        if (cleanStr(e.title).length < 4 || cleanStr(e.prompt).length < 20
+          || cleanStr(e.prompt).length > 1400 || cleanStr(e.solution).length < 4) return false;
+        if (e.kind !== "output" && !(Array.isArray(e.tests) && e.tests.length >= 1)) return false;
+        return true;
+      }).map((e) => ({ ...e, title: capText(e.title, 120), prompt: capText(e.prompt, 1400),
+        hints: (Array.isArray(e.hints) ? e.hints : []).map((h) => capText(h, 220)).filter(Boolean).slice(0, 3),
+        explanation: capText(e.explanation, 600), concept: capText(e.concept, 80),
+        source: cleanStr(e.source), tests: e.kind === "output" ? [] : (e.tests ?? []).slice(0, 5) }));
+      return { ...payload, exercises: dedupeNear(exs, (e) => `${e.title} ${e.prompt}`).slice(0, count) };
+    }
+    case "summary": {
+      const seenTerms = new Set();
+      const sections = dedupeNear((payload.sections ?? [])
+        .filter((x) => cleanStr(x.concept) && cleanStr(x.fromDoc))
+        .filter((x) => {
+          const term = normKey(x.termEn);
+          if (!term) return true;
+          if (seenTerms.has(term)) return false;
+          seenTerms.add(term); return true;
+        })
+        .map((x) => ({ ...x, concept: capText(x.concept, 90), termEn: capText(x.termEn, 80),
+          termVi: capText(x.termVi, 80), fromDoc: capText(x.fromDoc, 750),
+          extra: capText(x.extra, 480), example: capText(x.example, 320),
+          pitfalls: capText(x.pitfalls, 320), source: cleanStr(x.source) })),
+        (x) => `${x.concept} ${x.termEn ?? ""}`).slice(0, Math.max(count, 14));
+      const glossary = dedupeNear((payload.glossary ?? [])
+        .filter((g) => cleanStr(g.en) && cleanStr(g.vi))
+        .map((g) => ({ en: capText(g.en, 80), vi: capText(g.vi, 80), note: capText(g.note, 160) })),
+        (g) => g.en);
+      return { ...payload, sections, glossary };
+    }
+    case "mindmap": case "conceptmap": {
+      const raw = (payload.nodes ?? []).filter((n) => cleanStr(n.label));
+      const ids = new Set(raw.map((n) => n.id));
+      const nodes = dedupeNear(raw.map((n) => ({ ...n,
+        label: capText(n.label, 64), detail: capText(n.detail, 260),
+        source: cleanStr(n.source),
+        parentId: n.parentId && ids.has(n.parentId) ? n.parentId : (n.id === "root" ? "" : "root") })),
+        (n) => `${n.parentId}|${n.label}`).slice(0, 90);
+      return { ...payload, nodes };
+    }
+    case "cheatsheet": {
+      const seen = new Set();
+      const markdown = String(payload.markdown ?? "").split(/\r?\n/)
+        .filter((line) => {
+          const key = normKey(line);
+          if (!key) return true;
+          if (seen.has(key)) return false;
+          seen.add(key); return true;
+        }).join("\n").trim();
+      return { ...payload, markdown };
+    }
+    default:
+      return payload;
+  }
+}
+
+function mergeChunkPayloads(type, payloads, count) {
   const first = payloads[0] ?? {};
   switch (type) {
     case "flashcards":
-      return { cards: dedupe(payloads.flatMap((p) => p.cards ?? []), (c) => c.front).slice(0, count) };
+      return { cards: interleave(payloads, (p) => p.cards) };
     case "quiz":
-      return { title: first.title ?? "Quiz",
-        questions: dedupe(payloads.flatMap((p) => p.questions ?? []), (q) => q.question).slice(0, count) };
+      return { title: first.title ?? "Quiz", questions: interleave(payloads, (p) => p.questions) };
     case "exercises":
-      return { title: first.title ?? "Bài tập",
-        exercises: dedupe(payloads.flatMap((p) => p.exercises ?? []), (e) => `${e.title}|${e.prompt}`).slice(0, count) };
-    case "exam": {
-      const questions = dedupe(payloads.flatMap((p) => p.questions ?? []), (q) => q.question).slice(0, count);
-      const each = questions.length ? Math.round((10 / questions.length) * 100) / 100 : 0;
-      questions.forEach((q) => { q.points = each; });
-      return { title: first.title ?? "Đề luyện thi", questions };
-    }
+      return { title: first.title ?? "Bài tập", exercises: interleave(payloads, (p) => p.exercises) };
+    case "exam":
+      return { title: first.title ?? "Đề luyện thi", questions: interleave(payloads, (p) => p.questions) };
     case "summary":
       return { title: first.title ?? "Tóm tắt",
         shortMarkdown: payloads.map((p) => p.shortMarkdown ?? "").filter(Boolean).join("\n\n"),
-        sections: dedupe(payloads.flatMap((p) => p.sections ?? []), (x) => x.concept).slice(0, Math.max(count, 14)),
-        glossary: dedupe(payloads.flatMap((p) => p.glossary ?? []), (g) => g.en) };
+        sections: interleave(payloads, (p) => p.sections),
+        glossary: interleave(payloads, (p) => p.glossary) };
     case "mindmap": case "conceptmap": {
       const nodes = [{ id: "root", parentId: "", label: first.title ?? "Tổng quan", detail: "", source: "" }];
       payloads.forEach((p, ci) => {
         for (const node of p.nodes ?? []) {
-          nodes.push({ ...node, id: `c${ci}-${node.id}`,
-            parentId: node.parentId ? `c${ci}-${node.parentId}` : "root" });
+          if (node.id === "root" || !node.parentId) {
+            // Node gốc của từng phần thành nhánh cấp 1 dưới gốc chung.
+            if (cleanStr(node.label) && normKey(node.label) !== normKey(first.title)) {
+              nodes.push({ ...node, id: `c${ci}-${node.id}`, parentId: "root" });
+            }
+            continue;
+          }
+          nodes.push({ ...node, id: `c${ci}-${node.id}`, parentId: `c${ci}-${node.parentId}` });
         }
       });
-      const seen = new Set(); const out = [];
-      for (const node of nodes) {
-        const key = `${node.parentId}|${String(node.label).trim().toLowerCase()}`;
-        if (node.id !== "root" && seen.has(key)) continue;
-        seen.add(key); out.push(node);
-      }
-      return { title: first.title ?? "Mindmap", nodes: out.slice(0, 90) };
+      return { title: first.title ?? "Mindmap", nodes };
     }
     case "cheatsheet":
       return { title: first.title ?? "Cheat sheet",
@@ -861,7 +1396,8 @@ async function generateContent(args) {
   const course = find("courses", args.courseId);
   if (!course) throw new Error("Không tìm thấy môn học");
   const { mats, label } = scopeMaterials(args);
-  const cap = settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP;
+  const profile = providerProfile(settings.provider);
+  const cap = profile.corpusCap;
   const { corpus, totalChars, usedNames } = buildCorpus(mats, cap);
   if (totalChars < 200) {
     throw new Error(mats.length === 0
@@ -879,28 +1415,28 @@ async function generateContent(args) {
   const promptFor = (corpusText = corpus, countOverride = count, partNote = "") => { const base = baseFor(corpusText); const count = countOverride;
     switch (args.type) {
       case "summary":
-        return `${base}\n\nNhiệm vụ: tạo tóm tắt học tập. shortMarkdown là bản 5 phút. sections: ${Math.min(count, 14)} khái niệm quan trọng nhất, mỗi khái niệm tách fromDoc (từ tài liệu) và extra (giải thích thêm). glossary: thuật ngữ Anh-Việt xuất hiện trong tài liệu.`;
+        return `${base}\n\nNhiệm vụ: tóm tắt GỌN để ôn thi. shortMarkdown: gạch đầu dòng ý chính theo thứ tự tài liệu, mỗi dòng 1 ý ngắn, không câu chuyển đoạn. sections: ${Math.min(count, 14)} khái niệm quan trọng nhất theo cấu trúc ý chính -> chi tiết thi được; fromDoc 2-4 câu ngắn từ tài liệu, extra tối đa 2 câu (chỉ khi thật cần, ghi rõ là giải thích thêm), example 1 dòng, pitfalls 1 dòng bẫy hay gặp. Bỏ chi tiết phụ không thi được, không lặp ý giữa các section. glossary: thuật ngữ Anh-Việt trong tài liệu, note tối đa 1 cụm ngắn.`;
       case "mindmap": case "conceptmap": {
         const extra = args.type === "conceptmap"
           ? "Đây là BẢN ĐỒ KHÁI NIỆM nối các tuần/chương: node cấp 1 là các tuần/chủ đề lớn, thể hiện khái niệm nào là nền của khái niệm nào qua cấu trúc cây và detail ghi rõ quan hệ."
           : "Đây là MINDMAP của phạm vi đã chọn: node gốc là chủ đề chính, tối đa 4 cấp.";
-        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tổng ${Math.min(Math.max(count, 12), 45)} node. Label ngắn gọn giữ thuật ngữ Anh, detail giải thích tiếng Việt 1-3 câu kèm nguồn.`;
+        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tổng ${Math.min(Math.max(count, 12), 45)} node, phân cấp logic chủ đề -> nhánh -> ý. Label cực ngắn (tối đa 6 từ, giữ thuật ngữ Anh), detail tối đa 1 câu tiếng Việt kèm nguồn; bỏ node lá thừa/trùng ý, mỗi ý chỉ xuất hiện 1 lần.`;
       }
       case "flashcards":
-        return `${base}\n\nNhiệm vụ: tạo ${count} flashcard ôn tập độ khó ${diff}. Trộn các loại: definition, cloze (chỗ trống ___), qa, output (đoán output code ngắn nếu tài liệu có code). Mặt trước ngắn, mặt sau chính xác kèm giải thích ngắn. Không tạo thẻ trùng ý.`;
+        return `${base}\n\nNhiệm vụ: tạo ${count} flashcard độ khó ${diff}, phủ đều các phần tài liệu. Mỗi thẻ đúng 1 ý. Trộn definition, cloze (chỗ trống ___ đúng thuật ngữ cốt lõi), qa, output (đoán output code ngắn nếu có code). Mặt trước là câu hỏi gợi nhớ, KHÔNG lộ đáp án, không lặp nguyên câu trong tài liệu. Mặt sau 1-2 câu cốt lõi, không lặp lại câu hỏi, ví dụ chỉ khi thật cần và gói trong 1 cụm ngắn. Không thẻ trùng/gần trùng ý.`;
       case "quiz":
-        return `${base}\n\nNhiệm vụ: tạo quiz ${count} câu độ khó ${diff}: trộn trắc nghiệm 4 lựa chọn (mcq), đúng/sai (tf), điền ngắn (short). Lựa chọn nhiễu hợp lý, dựa trên lỗi hiểu sai thường gặp. Mỗi câu có explanation tiếng Việt và nguồn.`;
+        return `${base}\n\nNhiệm vụ: tạo quiz ${count} câu độ khó ${diff}, phủ đều tài liệu, phân bổ dễ/trung bình/khó hợp lý: trộn mcq 4 lựa chọn, tf, short. Câu hỏi và lựa chọn gọn; đáp án nhiễu cùng loại/cùng độ dài tương đương, dựa trên lỗi hiểu sai thường gặp, không để đáp án đúng hiển nhiên dài nhất, vị trí đáp án đúng phân tán. explanation 1-2 câu: vì sao đúng và vì sao lựa chọn nhiễu sai. Mỗi câu kèm concept + nguồn.`;
       case "exercises":
-        return `${base}\n\nNhiệm vụ: tạo ${count} bài tập độ khó ${diff} bằng ngôn ngữ ${lang}, bám khái niệm trong tài liệu. Sinh viên TỰ VIẾT code nên bài 'code' chỉ cho starterCode khung tối thiểu. Trộn: code (đọc stdin, in stdout, 3-5 test stdin/expected chính xác), bug (code có lỗi trong prompt, tests chấm bản sửa), output (đoán output, tests rỗng), fill (điền ___ , tests chấm chương trình hoàn chỉnh). hints đúng 3 tầng. solution chạy được, explanation kèm độ phức tạp. Kiểm tra kỹ expected output.`;
+        return `${base}\n\nNhiệm vụ: tạo ${count} bài tập độ khó ${diff} bằng ${lang}, bám khái niệm trong tài liệu. Đề GỌN: bỏ bối cảnh dài, nêu rõ input/output và ràng buộc. Sinh viên TỰ VIẾT code nên starterCode chỉ khung tối thiểu. Trộn code (stdin/stdout, 3-5 test gồm ca biên, expected chính xác), bug (code lỗi trong prompt, tests chấm bản sửa), output (đoán output, tests rỗng), fill (điền ___, tests chấm bản hoàn chỉnh). hints đúng 3 tầng ngắn, tăng dần, không lộ lời giải. solution chạy được; explanation tối đa 3 câu kèm độ phức tạp. Tự kiểm tra expected của từng test.`;
       case "exam": {
         const fmtRule = fmt === "mcq" ? "Toàn bộ là trắc nghiệm/đúng-sai/điền ngắn."
           : fmt === "code" ? "Chủ yếu bài code có test case chấm tự động, kèm ít câu khái niệm."
           : fmt === "essay" ? "Chủ yếu tự luận ngắn có rubric, kèm ít trắc nghiệm."
           : "Trộn trắc nghiệm, điền ngắn, tự luận ngắn và bài code có test case.";
-        return `${base}\n\nNhiệm vụ: tạo đề luyện thi ${count} câu độ khó ${diff}, phủ đều các tuần/chủ đề. ${fmtRule} Mỗi câu có points (tổng khoảng 10), concept, weekLabel, nguồn, explanation. Câu code: language=${lang}, starterCode khung, tests chính xác. Câu essay/short: answerText là đáp án mẫu/rubric.`;
+        return `${base}\n\nNhiệm vụ: tạo đề luyện thi ${count} câu độ khó ${diff}, phủ đều các tuần/chủ đề, phân bổ độ khó và điểm theo trọng số nội dung. ${fmtRule} Đề gọn, không bối cảnh thừa. Mỗi câu có points (tổng 10), concept, weekLabel, nguồn, explanation 1-2 câu. Mcq: nhiễu cùng loại, đáp án đúng không hiển nhiên dài nhất. Code: language=${lang}, starterCode khung, nêu rõ input/output, tests gồm ca biên và chính xác. Essay/short: answerText là đáp án mẫu/rubric gạch ý ngắn kèm thang điểm từng ý.`;
       }
       case "cheatsheet":
-        return `${base}\n\nNhiệm vụ: tạo cheat sheet ôn thi 1 trang Markdown: bảng độ phức tạp/công thức, định nghĩa cốt lõi, quy trình thuật toán, bẫy thường gặp. Ngắn gọn, dày thông tin, kèm nguồn rút gọn.`;
+        return `${base}\n\nNhiệm vụ: cheat sheet ôn thi 1 trang Markdown, chỉ ý thi được: bảng độ phức tạp/công thức, định nghĩa cốt lõi 1 dòng, quy trình thuật toán dạng bước ngắn, bẫy thường gặp. Không câu dẫn, không lặp ý, kèm nguồn rút gọn.`;
       default:
         throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
     }
@@ -910,8 +1446,13 @@ async function generateContent(args) {
   const jsonSchema = GEN_SCHEMAS[args.type];
   if (!jsonSchema) throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
 
-  const providerKey = settings.provider === "gemini" ? `gemini:${settings.geminiModel}` : `ollama:${settings.ollamaModel}`;
-  const cacheKey = hashText([args.courseId, args.scope, args.weekId ?? "", args.materialId ?? "",
+  const effectiveModel = settings.speedPriority
+    && (settings.provider === "gemini" || LIGHT_KINDS.has(args.type))
+    ? (settings.provider === "gemini" ? GEMINI_LITE_MODEL
+      : OPENAI_PROVIDERS[settings.provider]?.fastModel || providerModelOf(settings.provider))
+    : providerModelOf(settings.provider);
+  const providerKey = `${settings.provider}:${effectiveModel}:speed=${settings.speedPriority ? 1 : 0}`;
+  const cacheKey = hashText([GEN_QUALITY_VERSION, args.courseId, args.scope, args.weekId ?? "", args.materialId ?? "",
     args.type, count, args.difficulty, lang, fmt, course.depth, providerKey, hashText(corpus)].join("|"));
 
   let payload = null;
@@ -920,7 +1461,7 @@ async function generateContent(args) {
   if (!args.forceRefresh) {
     const cached = db.genCache.find((c) => c.cacheKey === cacheKey);
     if (cached) {
-      payload = parseJson(cached.payloadJson, null);
+      payload = cleanPayload(args.type, parseJson(cached.payloadJson, null), count);
       if (payload) {
         providerLabel = cached.providerLabel || providerLabel;
         note = " (dùng bản cache, không gọi AI lại — tick 'Tạo lại từ đầu' nếu muốn sinh lại)";
@@ -930,51 +1471,69 @@ async function generateContent(args) {
   if (!payload) {
     const aiOpts = {
       kind: args.type, count,
-      thinkingLevel: ["exam", "exercises"].includes(args.type) ? "medium" : "low",
+      // Ưu tiên tốc độ: thinking thấp nhất cho mọi loại; tắt thì exam/bài tập nghĩ kỹ hơn.
+      thinkingLevel: !settings.speedPriority && ["exam", "exercises"].includes(args.type) ? "medium" : "low",
       maxOutputTokens: geminiMaxOutputTokens(args.type, count),
     };
-    const chunks = settings.provider === "gemini" && !process.env.STUDYAPP_DISABLE_PARALLEL
-      ? corpusChunks(mats) : [];
+    const chunks = settings.provider !== "builtin" && !process.env.STUDYAPP_DISABLE_PARALLEL
+      ? corpusChunks(mats, profile.chunkChars) : [];
     let result;
     if (chunks.length > 1) {
-      // Song song phủ đủ 100% tài liệu, concurrency 3 tránh rate-limit.
+      // Song song phủ đủ 100% tài liệu; concurrency theo provider, tự giảm
+      // khi bị rate-limit (429) thay vì dồn request gây lỗi dây chuyền.
       const perChunk = Math.max(2, Math.ceil(count / chunks.length) + 1);
       let done = 0;
-      setAiProgress({ active: true, provider: "gemini", model: settings.geminiModel,
+      let itemsDone = 0;
+      let limit = profile.concurrency;
+      let activeWorkers = 0;
+      const itemCountOf = (data) => (data?.cards ?? data?.questions ?? data?.exercises
+        ?? data?.sections ?? data?.nodes ?? []).length;
+      setAiProgress({ active: true, provider: settings.provider, model: effectiveModel,
         kind: args.type, startedAt: Date.now(), doneChunks: 0, totalChunks: chunks.length,
+        itemsDone: 0,
         phase: `đang tạo song song 0/${chunks.length} phần (phủ 100% tài liệu)` });
       const results = new Array(chunks.length);
       let nextIdx = 0;
       const worker = async () => {
         while (nextIdx < chunks.length) {
+          while (activeWorkers >= limit && nextIdx < chunks.length) {
+            await new Promise((r) => setTimeout(r, 250));
+          }
+          if (nextIdx >= chunks.length) break;
           const i = nextIdx++;
-          const chunkKey = hashText(["chunk", args.type, perChunk, args.difficulty, lang, fmt,
+          activeWorkers++;
+          const chunkKey = hashText([GEN_QUALITY_VERSION, "chunk", args.type, perChunk, args.difficulty, lang, fmt,
             course.depth, providerKey, hashText(chunks[i].corpus)].join("|"));
           const cachedChunk = !args.forceRefresh
             ? db.genCache.find((c) => c.cacheKey === chunkKey) : null;
           const cachedPayload = cachedChunk ? parseJson(cachedChunk.payloadJson, null) : null;
           if (cachedPayload) {
-            results[i] = { data: cachedPayload, label: cachedChunk.providerLabel, fellBack: false, fallbackReason: "", modelUsed: settings.geminiModel };
+            results[i] = { data: cachedPayload, label: cachedChunk.providerLabel, fellBack: false, fallbackReason: "", modelUsed: effectiveModel, providerUsed: settings.provider };
           } else {
             results[i] = await aiComplete(
               promptWithPart(chunks[i].corpus, perChunk,
                 `Đây là phần ${i + 1}/${chunks.length} của tài liệu (các phần khác đang được xử lý song song). Chỉ tạo nội dung từ phần tài liệu này, đúng ${perChunk} mục nếu loại nội dung có số lượng.`),
               jsonSchema, [], { ...aiOpts, count: perChunk,
+                onRateLimit: () => { limit = Math.max(1, limit - 1); },
                 maxOutputTokens: geminiMaxOutputTokens(args.type, perChunk) });
-            if (!results[i].fellBack && results[i].modelUsed === settings.geminiModel) {
+            if (!results[i].fellBack && results[i].providerUsed === settings.provider
+              && results[i].modelUsed === effectiveModel) {
               removeWhere("genCache", (c) => c.cacheKey === chunkKey);
               db.genCache.push({ id: nextId("genCache"), courseId: args.courseId, cacheKey,
                 type: `chunk:${args.type}`, title: "", payloadJson: JSON.stringify(results[i].data),
                 providerLabel: results[i].label, createdAt: nowIso() });
             }
           }
+          activeWorkers--;
           done++;
-          setAiProgress({ doneChunks: done, totalChunks: chunks.length,
-            phase: `đang tạo song song ${done}/${chunks.length} phần (phủ 100% tài liệu)` });
+          itemsDone += itemCountOf(results[i]?.data);
+          setAiProgress({ doneChunks: done, totalChunks: chunks.length, itemsDone,
+            phase: `đã xong ${done}/${chunks.length} phần · ~${itemsDone} mục (phủ 100% tài liệu)` });
         }
       };
       try {
-        await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+        await Promise.all(Array.from(
+          { length: Math.min(profile.concurrency, chunks.length) }, worker));
       } finally {
         if (aiInFlight <= 0) setAiProgress({ active: false, phase: "", doneChunks: 0, totalChunks: 0 });
       }
@@ -988,10 +1547,11 @@ async function generateContent(args) {
       result = await aiComplete(promptFor(), jsonSchema, [], aiOpts);
       note = "";
     }
-    payload = result.data;
+    payload = cleanPayload(args.type, result.data, count);
     providerLabel = result.label;
     note += fallbackNote(result);
-    if (!result.fellBack && (!result.modelUsed || result.modelUsed === settings.geminiModel || settings.provider !== "gemini")) {
+    if (!result.fellBack && result.providerUsed === settings.provider
+      && (!result.modelUsed || result.modelUsed === effectiveModel)) {
       removeWhere("genCache", (c) => c.cacheKey === cacheKey);
       db.genCache.push({ id: nextId("genCache"), courseId: args.courseId, cacheKey, type: args.type,
         title: payload.title ?? "", payloadJson: JSON.stringify(payload), providerLabel, createdAt: nowIso() });
@@ -1814,7 +2374,7 @@ const actions = {
       const course = find("courses", args.courseId);
       const out = await aiComplete(
         [
-          `Bạn là gia sư môn "${course?.name ?? ""}". Trả lời câu hỏi bằng tiếng Việt, giữ thuật ngữ tiếng Anh, CHỈ dựa trên các đoạn tài liệu dưới đây. Trích nguồn bằng đúng nhãn trong marker [Nguồn: ...] sau mỗi ý lấy từ tài liệu. Nếu tài liệu không đủ để trả lời, nói rõ phần nào tài liệu không đề cập, và tách phần kiến thức bổ sung dưới tiêu đề "Giải thích thêm (ngoài tài liệu)".`,
+          `Bạn là gia sư môn "${course?.name ?? ""}". Trả lời THẲNG vào câu hỏi bằng tiếng Việt dễ hiểu, giữ thuật ngữ Anh kèm dịch lần đầu, CHỈ dựa trên đoạn tài liệu dưới đây; không mở bài/kết bài, không lặp câu hỏi. Ý chính trước, gạch đầu dòng ngắn nếu nhiều ý. Trích nguồn đúng nhãn [Nguồn: ...] sau mỗi ý. Tài liệu không đủ thì nói rõ phần thiếu, kiến thức bổ sung tách dưới tiêu đề "Giải thích thêm (ngoài tài liệu)".`,
           `\nCâu hỏi: ${question}`,
           `\nCác đoạn liên quan:\n${hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")}`,
         ].join("\n"),
@@ -1843,7 +2403,7 @@ const actions = {
     reqStr(args.explanation ?? "", "Bài giảng", 20000);
     const mats = db.materials.filter((m) => m.courseId === args.courseId);
     const hits = retrieve(mats, `${args.topic} ${(args.explanation ?? "").slice(0, 500)}`, 10);
-    const { corpus, totalChars } = buildCorpus(mats, settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP);
+    const { corpus, totalChars } = buildCorpus(mats, providerProfile(settings.provider).corpusCap);
     if (totalChars < 200) throw new Error("Môn này chưa có đủ tài liệu trích xuất để đối chiếu. Hãy upload materials trước.");
     const context = hits.length
       ? hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")
@@ -1851,7 +2411,7 @@ const actions = {
     const out = await aiComplete(
       [
         `Sinh viên đang dùng kỹ thuật Feynman: tự giảng lại chủ đề "${args.topic}". Đối chiếu bài giảng của sinh viên với tài liệu môn học dưới đây.`,
-        `covered: các ý sinh viên đã nói đúng và đủ. missing: khái niệm/ý quan trọng trong tài liệu mà sinh viên chưa nhắc tới, kèm lý do quan trọng và nguồn. misconceptions: chỗ sinh viên nói sai hoặc mơ hồ, chỉ rõ sai ở đâu. verdict: nhận xét tổng thể 2-3 câu tiếng Việt, thẳng thắn, gợi ý ôn lại phần nào. Chỉ dựa trên tài liệu; nếu tài liệu không đề cập chủ đề, nói rõ trong verdict.`,
+        `covered: ý đã nói đúng, mỗi ý 1 cụm ngắn. missing: ý quan trọng chưa nhắc, why tối đa 1 câu + nguồn. misconceptions: chỗ sai/mơ hồ, chỉ rõ sai ở đâu và đúng là gì, mỗi mục 1-2 câu. verdict: tối đa 2 câu thẳng thắn + phần cần ôn lại. Không khen/dẫn dắt thừa. Chỉ dựa trên tài liệu; tài liệu không đề cập chủ đề thì nói rõ trong verdict.`,
         `\nBài giảng của sinh viên:\n${args.explanation}`,
         `\nTài liệu:\n${context}`,
       ].join("\n"),
@@ -1999,6 +2559,89 @@ const actions = {
     }
   },
 
+
+  // Provider free/custom + ưu tiên tốc độ + thứ tự dự phòng.
+  async saveProviderSettings(args) {
+    const next = { ...settings, providers: { ...settings.providers } };
+    if (typeof args.speedPriority === "boolean") next.speedPriority = args.speedPriority;
+    if (typeof args.fallback === "boolean") next.fallback = args.fallback;
+    if (Array.isArray(args.fallbackOrder)) {
+      next.fallbackOrder = [...new Set(args.fallbackOrder.filter((id) => PROVIDER_IDS.includes(id)))];
+    }
+    if (args.providers && typeof args.providers === "object") {
+      for (const id of Object.keys(OPENAI_PROVIDERS)) {
+        const incoming = args.providers[id];
+        if (!incoming || typeof incoming !== "object") continue;
+        const cfg = { ...next.providers[id] };
+        if (incoming.apiKey === null) { cfg.apiKey = ""; cfg.lastTest = null; }
+        else if (typeof incoming.apiKey === "string" && incoming.apiKey.trim()) cfg.apiKey = incoming.apiKey.trim();
+        if (typeof incoming.model === "string" && incoming.model.trim()) cfg.model = incoming.model.trim().slice(0, 160);
+        if (typeof incoming.baseUrl === "string") cfg.baseUrl = incoming.baseUrl.trim().slice(0, 300);
+        if (typeof incoming.accountId === "string") cfg.accountId = incoming.accountId.trim().slice(0, 120);
+        next.providers[id] = cfg;
+      }
+    }
+    if (typeof args.provider === "string" && PROVIDER_IDS.includes(args.provider)) {
+      next.provider = args.provider;
+    }
+    settings = next;
+    if (args.provider && !providerConfigured(settings.provider)) {
+      saveSettings();
+      return settingsView(`Đã lưu cấu hình, nhưng ${providerLabelText(settings.provider)} chưa đủ key/model nên chưa dùng được. Nhập key rồi bấm Lưu & kiểm tra.`);
+    }
+    saveSettings();
+    // Lưu key mới cho 1 provider thì kiểm tra luôn provider đó.
+    const testId = typeof args.testProvider === "string" && OPENAI_PROVIDERS[args.testProvider]
+      ? args.testProvider : "";
+    if (testId && settings.providers[testId].apiKey) {
+      const test = await actions.testProviderConnection({ provider: testId });
+      return settingsView(test.ok
+        ? `Đã lưu và kiểm tra thành công — ${providerLabelText(testId)} sẵn sàng (${test.model}).`
+        : `Đã lưu nhưng kiểm tra ${providerLabelText(testId)} thất bại: ${test.message}`);
+    }
+    return settingsView(`Đã lưu cài đặt AI. Provider chính: ${providerLabelText(settings.provider)} · ${providerModelOf(settings.provider)}${settings.speedPriority ? " · Ưu tiên tốc độ BẬT" : ""}.`);
+  },
+
+  async testProviderConnection(args) {
+    const id = args.provider;
+    if (!OPENAI_PROVIDERS[id]) return { ok: false, message: "Provider không hợp lệ." };
+    const cfg = { ...settings.providers[id],
+      apiKey: args.apiKey?.trim() || settings.providers[id].apiKey,
+      model: args.model?.trim() || settings.providers[id].model,
+      baseUrl: args.baseUrl?.trim() ?? settings.providers[id].baseUrl,
+      accountId: args.accountId?.trim() ?? settings.providers[id].accountId };
+    if (!cfg.apiKey) return { ok: false, model: cfg.model, message: `Chưa có API key ${providerLabelText(id)} để kiểm tra.` };
+    if (!cfg.model) return { ok: false, model: "", message: `Chưa nhập model cho ${providerLabelText(id)}.` };
+    const startedAt = Date.now();
+    try {
+      if (id === "claude") {
+        await anthropicComplete("Reply with exactly: OK", {
+          model: cfg.model, apiKey: cfg.apiKey, maxOutputTokens: 1024, kind: "test",
+        });
+      } else {
+        await openAiComplete(id, "Reply with exactly: OK", {
+          model: cfg.model, apiKey: cfg.apiKey, cfgOverride: cfg,
+          maxOutputTokens: 1024, kind: "test",
+        });
+      }
+      const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      if (cfg.apiKey === settings.providers[id].apiKey) {
+        settings.providers[id].lastTest = { at: nowIso(), ok: true, model: cfg.model,
+          keyHint: `••••${cfg.apiKey.slice(-4)}`, message: `Kết nối thành công sau ${secs} giây.` };
+        saveSettings();
+      }
+      return { ok: true, model: cfg.model, elapsedSec: secs,
+        message: `Kết nối ${providerLabelText(id)} thành công với model ${cfg.model} sau ${secs} giây.` };
+    } catch (e) {
+      const message = sanitizeAiDetail(e?.message ?? String(e), cfg.apiKey);
+      if (cfg.apiKey === settings.providers[id].apiKey) {
+        settings.providers[id].lastTest = { at: nowIso(), ok: false, model: cfg.model,
+          keyHint: `••••${cfg.apiKey.slice(-4)}`, message: message.slice(0, 300) };
+        saveSettings();
+      }
+      return { ok: false, model: cfg.model, message };
+    }
+  },
 
   /* ----- tự cập nhật từ GitHub Releases ----- */
   async getAppInfo() {

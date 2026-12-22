@@ -1,7 +1,11 @@
 /* Tự cập nhật — cùng concept sổ tay kỹ sư: giấy, mực đen, một màu nhấn đỏ. */
 .sa-update {
-  position: fixed; right: 16px; bottom: 52px; z-index: 9999;
-  width: min(380px, calc(100vw - 32px));
+  position: fixed; right: 12px; bottom: 50px; z-index: 9999;
+  box-sizing: border-box;
+  /* 340px: ở cửa sổ hẹp nhất 900px vẫn không chạm toast AI góc trái. */
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 70px); overflow-y: auto;
+  overflow-wrap: anywhere;
   background: #fffdf6; color: #1a1a18;
   border: 1.5px solid #1a1a18; border-radius: 4px;
   box-shadow: 4px 4px 0 rgba(26, 26, 24, .9);
@@ -43,7 +47,10 @@
 .sa-btn-ghost { background: transparent; color: #1a1a18; }
 .sa-btn:disabled { opacity: .45; cursor: wait; }
 .sa-version-btn {
-  position: fixed; right: 12px; bottom: 10px; z-index: 9998;
+  position: fixed; right: 12px; bottom: 12px; z-index: 9998;
+  box-sizing: border-box;
+  max-width: min(252px, calc(100vw - 24px));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-family: "JetBrains Mono", monospace; font-size: 11px;
   background: rgba(255, 253, 246, .92); color: #55534c;
   border: 1px solid #d8d2c2; border-radius: 3px;

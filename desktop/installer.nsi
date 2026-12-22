@@ -6,15 +6,15 @@
 ; bằng giao diện; gỡ im lặng /S luôn giữ).
 ;
 ; Build (trên Linux cũng được, chỉ cần makensis):
-;   makensis -DVERSION=1.4.1 -DAPP_DIR=<win-unpacked> \
-;     -DOUT_FILE=StudyApp-Setup-v1.4.1.exe -DESTIMATED_SIZE_KB=<kb> installer.nsi
+;   makensis -DVERSION=1.4.2 -DAPP_DIR=<win-unpacked> \
+;     -DOUT_FILE=StudyApp-Setup-v1.4.2.exe -DESTIMATED_SIZE_KB=<kb> installer.nsi
 
 Unicode True
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.4.1"
+  !define VERSION "1.4.2"
 !endif
 !ifndef APP_DIR
   !define APP_DIR "dist\win-unpacked"

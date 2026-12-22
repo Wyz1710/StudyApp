@@ -1,0 +1,52 @@
+/* Panel provider free/custom trong Cài đặt AI — concept sổ tay kỹ sư. */
+.sa-providers { margin-top: 28px; max-width: 860px; }
+.sa-providers h2 { font-size: 20px; font-weight: 800; margin: 0 0 4px; }
+.sa-providers .sa-p-note { font-size: 13px; color: #55534c; margin: 0 0 14px; line-height: 1.5; }
+.sa-speed {
+  display: flex; gap: 10px; align-items: flex-start; cursor: pointer;
+  border: 1.5px solid #1a1917; border-radius: 6px; padding: 12px 14px;
+  background: #fffdf5; margin-bottom: 16px;
+}
+.sa-speed input { margin-top: 3px; width: 17px; height: 17px; accent-color: #c1272d; }
+.sa-speed strong { display: block; font-size: 14.5px; }
+.sa-speed span { font-size: 13px; color: #55534c; line-height: 1.5; }
+.sa-p-card {
+  border: 1.5px solid #1a1917; border-radius: 6px; background: #fffdf5;
+  margin-bottom: 10px; overflow: hidden;
+}
+.sa-p-card summary {
+  cursor: pointer; padding: 11px 14px; display: flex; flex-wrap: wrap;
+  gap: 8px; align-items: center; font-weight: 700; font-size: 14.5px;
+  list-style: none;
+}
+.sa-p-card summary::-webkit-details-marker { display: none; }
+.sa-p-state {
+  font-family: "JetBrains Mono", monospace; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .04em; border: 1px solid #1a1917; border-radius: 3px; padding: 2px 6px;
+}
+.sa-p-state[data-state="active"] { border-left: 4px solid #1e7d32; }
+.sa-p-state[data-state="error"] { border-left: 4px solid #c1272d; }
+.sa-p-body { padding: 0 14px 14px; display: grid; gap: 9px; }
+.sa-p-body label { font-size: 12.5px; font-weight: 600; display: grid; gap: 4px; }
+.sa-p-body input, .sa-p-body select {
+  font: inherit; font-size: 13.5px; padding: 8px 10px; width: 100%;
+  box-sizing: border-box; border: 1.5px solid #1a1917; border-radius: 4px;
+  background: #fff; color: #1a1917;
+}
+.sa-p-limits { font-size: 12.5px; color: #55534c; line-height: 1.5; margin: 0; }
+.sa-p-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sa-p-btn {
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  padding: 7px 13px; border-radius: 4px; border: 1.5px solid #1a1917;
+  background: transparent; color: #1a1917; text-decoration: none;
+}
+.sa-p-btn-main { background: #1a1917; color: #fffdf5; }
+.sa-p-btn:disabled { opacity: .45; cursor: wait; }
+.sa-p-msg { font-size: 13px; line-height: 1.5; margin: 0; }
+.sa-order { border: 1.5px dashed #55534c; border-radius: 6px; padding: 12px 14px; margin-top: 16px; }
+.sa-order strong { font-size: 14.5px; }
+.sa-order ol { margin: 8px 0 0; padding-left: 22px; font-size: 13.5px; line-height: 2; }
+.sa-order button {
+  font: inherit; font-size: 12px; cursor: pointer; margin-left: 6px;
+  border: 1px solid #1a1917; background: transparent; border-radius: 3px; padding: 1px 7px;
+}
