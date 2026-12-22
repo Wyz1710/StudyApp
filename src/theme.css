@@ -1,0 +1,116 @@
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --font-sans: "Be Vietnam Pro", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/*
+  Concept: sổ tay kỹ sư — giấy kẻ ô, mực đen, một màu nhấn duy nhất
+  (đỏ bút sửa bài). Một theme duy nhất, không theo theme hệ thống.
+*/
+:root {
+  color-scheme: light;
+  --bg: #f6f5f0;
+  --surface: #fffefb;
+  --surface2: #efeee7;
+  --text: #1a1917;
+  --dim: #73706a;
+  --border: #d8d5cb;
+  --accent: #c1272d;
+  --on-accent: #ffffff;
+  --ink: #efeee7;
+  --ink-text: #1a1917;
+  --amber: #73706a;
+  --red: #c1272d;
+  --green: #1a1917;
+  --radius: 6px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: var(--font-sans);
+    color: var(--text);
+    background-color: var(--bg);
+    /* lưới ô graph-paper rất mờ */
+    background-image:
+      linear-gradient(to right, rgb(26 25 23 / 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(26 25 23 / 0.045) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  ::selection { background: #f3d9da; }
+}
+
+.md-body { line-height: 1.65; overflow-wrap: anywhere; }
+.md-body h1 { font-size: 1.35rem; font-weight: 800; margin: 1rem 0 .5rem; }
+.md-body h2 { font-size: 1.15rem; font-weight: 700; margin: 1rem 0 .4rem; }
+.md-body h3 { font-size: 1.02rem; font-weight: 700; margin: .8rem 0 .3rem; }
+.md-body p { margin: .45rem 0; }
+.md-body ul, .md-body ol { margin: .4rem 0 .4rem 1.3rem; }
+.md-body ul { list-style: disc; }
+.md-body ol { list-style: decimal; }
+.md-body li { margin: .25rem 0; }
+.md-body code { font-family: var(--font-mono); font-size: .86em; background: var(--surface2); color: var(--text); padding: .1em .35em; border-radius: 3px; }
+.md-body pre { background: #fbfaf6; border: 1px solid var(--border); color: var(--text); padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; margin: .6rem 0; }
+.md-body pre code { background: transparent; padding: 0; color: inherit; }
+.md-body table { border-collapse: collapse; margin: .6rem 0; display: block; overflow-x: auto; }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: .35rem .6rem; text-align: left; font-size: .9em; }
+.md-body blockquote { border-left: 2px solid var(--accent); padding-left: .8rem; color: var(--dim); margin: .6rem 0; }
+
+.card-flip { perspective: 1200px; }
+.card-flip-inner { transition: transform .45s cubic-bezier(.2,.7,.3,1); transform-style: preserve-3d; position: relative; }
+.card-flip.flipped .card-flip-inner { transform: rotateY(180deg); }
+.card-face { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.card-back { transform: rotateY(180deg); position: absolute; inset: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card-flip-inner { transition: none; }
+}
+
+/* thẻ giấy: trắng, viền mảnh, góc vuông nhẹ, không shadow */
+.soft-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* nhãn mono kiểu sổ tay */
+.mono-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+/* mặt sau flashcard: giấy kẻ dòng + lề đỏ */
+.ruled {
+  background-color: var(--surface);
+  background-image: linear-gradient(to bottom, transparent 31px, rgb(26 25 23 / 0.09) 32px);
+  background-size: 100% 32px;
+}

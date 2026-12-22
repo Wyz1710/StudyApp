@@ -1,0 +1,1341 @@
+// App học tập — bản local chạy trên máy tính của bạn.
+// Server Node thuần (không framework), dữ liệu lưu trong ./data (db.json,
+// settings.json, files/). AI: Gemini API (key tự nhập trong app) hoặc
+// Ollama chạy local. AI tích hợp của nền tảng Muse không chạy ngoài Muse.
+// Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { unzipSync, strFromU8 } from "fflate";
+import { extractText, getDocumentProxy } from "unpdf";
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = join(ROOT, "data");
+const FILES_DIR = join(DATA_DIR, "files");
+const PUBLIC_DIR = join(ROOT, "public");
+mkdirSync(FILES_DIR, { recursive: true });
+
+// Đọc .env (nếu có) — chỉ đặt biến chưa có trong môi trường thật.
+try {
+  for (const line of readFileSync(join(ROOT, ".env"), "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+} catch { /* không có .env thì thôi */ }
+
+const PORT = Number(process.env.PORT || 4173);
+const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
+
+/* ---------------- lưu trữ local ---------------- */
+
+const TABLES = ["courses", "weeks", "materials", "generated", "flashcards", "attempts",
+  "submissions", "notes", "qa", "highlights", "uploadChunks", "genCache"];
+const DB_PATH = join(DATA_DIR, "db.json");
+const SETTINGS_PATH = join(DATA_DIR, "settings.json");
+
+function loadJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+let db = loadJson(DB_PATH, null);
+if (!db || typeof db !== "object") db = {};
+for (const t of TABLES) if (!Array.isArray(db[t])) db[t] = [];
+if (!db.seq || typeof db.seq !== "object") db.seq = {};
+
+function saveDb() {
+  const tmp = `${DB_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(db, null, 2));
+  renameSync(tmp, DB_PATH);
+}
+const nextId = (table) => {
+  db.seq[table] = (db.seq[table] || 0) + 1;
+  return db.seq[table];
+};
+const nowIso = () => new Date().toISOString();
+const find = (table, id) => db[table].find((r) => r.id === id);
+const removeWhere = (table, pred) => { db[table] = db[table].filter((r) => !pred(r)); };
+
+const GEMINI_MODELS = [
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", desc: "Mặc định — nhanh, cân bằng tốc độ/chất lượng" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", desc: "Nhanh và rẻ nhất, hợp flashcard/quiz ngắn" },
+  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)", desc: "Mạnh hơn cho bài khó, chậm và đắt hơn" },
+];
+const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const BUILTIN_LABEL = "Ollama (local)";
+const BUILTIN_DESC = "Model chạy trên máy bạn qua Ollama (cần cài Ollama + tải model). AI tích hợp Muse không chạy ngoài nền tảng Muse nên bản local dùng Ollama thay thế.";
+const KEY_STORAGE_NOTE = "Key lưu trong data/settings.json trên máy bạn (đã chặn commit Git bằng .gitignore), chỉ hiện 4 ký tự cuối, không nằm trong file backup.";
+
+let settings = {
+  provider: "gemini", geminiApiKey: "", geminiModel: DEFAULT_GEMINI_MODEL, fallback: true,
+  ollamaHost: process.env.OLLAMA_HOST || "http://127.0.0.1:11434",
+  ollamaModel: process.env.OLLAMA_MODEL || "llama3.1",
+  ...loadJson(SETTINGS_PATH, {}),
+};
+if (process.env.GEMINI_API_KEY) settings.geminiApiKey = process.env.GEMINI_API_KEY;
+function saveSettings() {
+  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2));
+}
+function settingsView(message = "") {
+  return {
+    provider: settings.provider, geminiModel: settings.geminiModel, fallback: settings.fallback,
+    hasKey: Boolean(settings.geminiApiKey),
+    keyHint: settings.geminiApiKey ? `••••${settings.geminiApiKey.slice(-4)}` : "",
+    builtinLabel: BUILTIN_LABEL, builtinDesc: BUILTIN_DESC, keyStorageNote: KEY_STORAGE_NOTE,
+    models: GEMINI_MODELS, message,
+  };
+}
+
+/* ---------------- AI: Gemini / Ollama ---------------- */
+
+function hashText(text) {
+  const cyrb = (seed) => {
+    let h1 = 0xdeadbeef ^ seed;
+    let h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+  };
+  return cyrb(1) + cyrb(2);
+}
+
+class AiError extends Error {}
+
+function geminiErrorMessage(status, bodyText, model) {
+  let detail = "";
+  try { detail = JSON.parse(bodyText)?.error?.message ?? ""; } catch { /* ignore */ }
+  const low = `${detail} ${bodyText}`.toLowerCase();
+  if (status === 400 && low.includes("api key")) {
+    return "Gemini từ chối API key (key sai hoặc đã bị thu hồi). Kiểm tra lại key trong Cài đặt AI, dán lại key đúng từ Google AI Studio.";
+  }
+  if (status === 401 || status === 403) {
+    return `Gemini từ chối quyền truy cập (HTTP ${status}). Key có thể chưa bật Gemini API hoặc bị giới hạn. Chi tiết: ${detail || "không có"}`;
+  }
+  if (status === 404) {
+    return `Model Gemini "${model}" không tồn tại hoặc key chưa được dùng model này. Chọn model khác trong Cài đặt AI (mặc định ${DEFAULT_GEMINI_MODEL}).`;
+  }
+  if (status === 429 || low.includes("quota") || low.includes("resource_exhausted")) {
+    return "Gemini hết quota hoặc bị giới hạn tốc độ (rate limit). Chờ ít phút rồi thử lại, đổi sang Flash-Lite, hoặc bật fallback để dùng Ollama.";
+  }
+  if (status >= 500) return `Máy chủ Gemini đang lỗi (HTTP ${status}). Thử lại sau ít phút${detail ? `. Chi tiết: ${detail}` : ""}.`;
+  return `Gemini trả lỗi HTTP ${status}${detail ? `: ${detail}` : ""}. Kiểm tra Cài đặt AI rồi thử lại.`;
+}
+
+async function geminiRawText(prompt, { jsonSchema = null, images = [], timeoutMs = 270_000, apiKey = settings.geminiApiKey, model = settings.geminiModel } = {}) {
+  const parts = [{ text: prompt }];
+  for (const img of images) parts.push({ inlineData: { mimeType: img.mimeType, data: img.dataBase64 } });
+  const generationConfig = {};
+  if (jsonSchema) {
+    generationConfig.responseMimeType = "application/json";
+    generationConfig.responseJsonSchema = jsonSchema;
+  }
+  let res;
+  try {
+    res = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      throw new AiError("Gemini phản hồi quá lâu (timeout). Giảm số lượng/phạm vi hoặc đổi sang Flash-Lite rồi thử lại.");
+    }
+    throw new AiError(`Không kết nối được tới Gemini (${e?.message ?? e}). Kiểm tra mạng rồi thử lại.`);
+  }
+  const bodyText = await res.text();
+  if (!res.ok) {
+    const err = new AiError(geminiErrorMessage(res.status, bodyText, model));
+    err.httpStatus = res.status;
+    throw err;
+  }
+  let data;
+  try { data = JSON.parse(bodyText); } catch {
+    throw new AiError("Gemini trả về dữ liệu không đọc được. Thử lại; nếu lặp lại, đổi model trong Cài đặt AI.");
+  }
+  if (data.promptFeedback?.blockReason) {
+    throw new AiError(`Gemini chặn nội dung này (${data.promptFeedback.blockReason}). Thử phạm vi tài liệu khác hoặc dùng Ollama.`);
+  }
+  const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
+  if (!text.trim()) {
+    const reason = data.candidates?.[0]?.finishReason ?? "";
+    throw new AiError(reason === "MAX_TOKENS"
+      ? "Gemini dừng vì nội dung sinh ra quá dài. Giảm số lượng/phạm vi rồi tạo lại."
+      : `Gemini không trả nội dung${reason ? ` (${reason})` : ""}. Thử lại hoặc đổi model.`);
+  }
+  return text;
+}
+
+async function ollamaRawText(prompt, { jsonSchema = null, images = [], timeoutMs = 270_000 } = {}) {
+  const host = (settings.ollamaHost || "http://127.0.0.1:11434").replace(/\/$/, "");
+  const message = { role: "user", content: prompt };
+  if (images.length) message.images = images.map((i) => i.dataBase64);
+  let res;
+  try {
+    res = await fetch(`${host}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: settings.ollamaModel, messages: [message], stream: false,
+        ...(jsonSchema ? { format: jsonSchema } : {}),
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      throw new AiError(`Ollama (model ${settings.ollamaModel}) phản hồi quá lâu. Giảm phạm vi/số lượng hoặc dùng model nhỏ hơn.`);
+    }
+    throw new AiError(`Không kết nối được Ollama tại ${host}. Hãy cài Ollama, chạy "ollama serve" và tải model (ollama pull ${settings.ollamaModel}), hoặc chuyển sang Gemini API trong Cài đặt AI.`);
+  }
+  const bodyText = await res.text();
+  if (!res.ok) {
+    let detail = "";
+    try { detail = JSON.parse(bodyText)?.error ?? ""; } catch { /* ignore */ }
+    if (res.status === 404 || /not found/i.test(detail)) {
+      throw new AiError(`Ollama chưa có model "${settings.ollamaModel}". Chạy: ollama pull ${settings.ollamaModel} (hoặc đặt OLLAMA_MODEL trong .env).`);
+    }
+    throw new AiError(`Ollama trả lỗi HTTP ${res.status}${detail ? `: ${detail}` : ""}.`);
+  }
+  let data;
+  try { data = JSON.parse(bodyText); } catch {
+    throw new AiError("Ollama trả về dữ liệu không đọc được. Thử lại hoặc đổi model.");
+  }
+  const text = data.message?.content ?? "";
+  if (!text.trim()) throw new AiError("Ollama không trả nội dung. Thử lại hoặc đổi model.");
+  return text;
+}
+
+// Kiểm tra cấu trúc tối thiểu của JSON AI trả về (tương đương schema bản Space).
+function validateShape(value, jsonSchema) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "kết quả không phải object JSON";
+  for (const key of jsonSchema?.required ?? []) {
+    if (!(key in value)) return `thiếu trường "${key}"`;
+    const prop = jsonSchema.properties?.[key];
+    if (prop?.type === "array" && !Array.isArray(value[key])) return `trường "${key}" phải là mảng`;
+    if (prop?.type === "string" && typeof value[key] !== "string") return `trường "${key}" phải là chuỗi`;
+  }
+  return "";
+}
+
+async function providerComplete(provider, prompt, jsonSchema, images) {
+  let lastProblem = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const fullPrompt = attempt === 0 ? prompt
+      : `${prompt}\n\nLƯU Ý: lần trả lời trước không đúng định dạng (${lastProblem}). Chỉ trả về MỘT object JSON hợp lệ đúng cấu trúc yêu cầu, không kèm giải thích, không bọc trong code fence.\nJSON Schema bắt buộc:\n${JSON.stringify(jsonSchema)}`;
+    let text;
+    try {
+      const opts = { jsonSchema: attempt === 0 ? jsonSchema : null, images };
+      text = provider === "gemini" ? await geminiRawText(fullPrompt, opts) : await ollamaRawText(fullPrompt, opts);
+    } catch (e) {
+      if (attempt === 0 && e?.httpStatus === 400 && jsonSchema && !e.message.includes("API key")) {
+        lastProblem = "API từ chối JSON schema";
+        continue;
+      }
+      throw e;
+    }
+    const stripped = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    try {
+      const parsed = JSON.parse(stripped);
+      const problem = validateShape(parsed, jsonSchema);
+      if (problem) throw new Error(problem);
+      return parsed;
+    } catch (e) {
+      lastProblem = e.message.slice(0, 200);
+      if (attempt === 1) {
+        throw new AiError(`${provider === "gemini" ? "Gemini" : "Ollama"} trả JSON không đúng cấu trúc sau 2 lần thử. Thử lại, giảm số lượng, hoặc đổi model/provider.`);
+      }
+    }
+  }
+  throw new AiError("AI không trả được nội dung hợp lệ. Thử lại sau.");
+}
+
+const providerLabelOf = (provider) =>
+  provider === "gemini" ? `Gemini · ${settings.geminiModel}` : `Ollama · ${settings.ollamaModel}`;
+
+async function aiComplete(prompt, jsonSchema, images = []) {
+  const primary = settings.provider === "gemini" ? "gemini" : "builtin";
+  if (primary === "gemini" && !settings.geminiApiKey) {
+    throw new Error("Đang chọn Gemini API nhưng chưa có API key. Vào Cài đặt AI dán key của bạn, hoặc chuyển sang Ollama (local).");
+  }
+  try {
+    const data = await providerComplete(primary, prompt, jsonSchema, images);
+    return { data, label: providerLabelOf(primary), fellBack: false, fallbackReason: "" };
+  } catch (e) {
+    const reason = e?.message ?? String(e);
+    if (!settings.fallback) throw new Error(reason);
+    const other = primary === "gemini" ? "builtin" : "gemini";
+    if (other === "gemini" && !settings.geminiApiKey) throw new Error(reason);
+    const data = await providerComplete(other, prompt, jsonSchema, images);
+    return { data, label: providerLabelOf(other), fellBack: true, fallbackReason: reason };
+  }
+}
+const fallbackNote = (r) => (r.fellBack ? ` Provider chính lỗi nên đã dùng ${r.label} thay thế (${r.fallbackReason})` : "");
+
+/* ---------------- trích xuất tài liệu ---------------- */
+
+const cleanText = (t) => t.replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+const parseJson = (s, fallback) => { try { return JSON.parse(s); } catch { return fallback; } };
+
+function xmlText(xml, paraTag) {
+  const decoded = xml
+    .replace(paraTag, "\n").replace(/<a:br[^>]*>/g, "\n").replace(/<w:tab[^>]*>/g, "\t")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  return cleanText(decoded);
+}
+
+async function extractFile(name, mime, bytes) {
+  const ext = (name.split(".").pop() ?? "").toLowerCase();
+  try {
+    if (ext === "pdf" || mime === "application/pdf") {
+      const pdf = await getDocumentProxy(bytes.slice());
+      const { text } = await extractText(pdf, { mergePages: false });
+      const pages = (Array.isArray(text) ? text : [text]).map(cleanText);
+      const joined = pages.join("\n\n");
+      if (joined.replace(/\s/g, "").length < 20) {
+        return { pages, text: joined, kind: "pdf", status: "empty",
+          error: "PDF không có lớp text (có thể là bản scan). Hãy dán text thủ công hoặc upload ảnh từng trang để OCR." };
+      }
+      return { pages, text: joined, kind: "pdf", status: "ok", error: "" };
+    }
+    if (ext === "docx") {
+      const zip = unzipSync(bytes);
+      const doc = zip["word/document.xml"];
+      if (!doc) throw new Error("Không tìm thấy word/document.xml trong file DOCX");
+      const text = xmlText(strFromU8(doc), /<w:p[ >]/g);
+      return { pages: [text], text, kind: "docx", status: text ? "ok" : "empty", error: text ? "" : "DOCX không có text." };
+    }
+    if (ext === "pptx") {
+      const zip = unzipSync(bytes);
+      const slideNames = Object.keys(zip)
+        .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
+        .sort((a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
+      if (!slideNames.length) throw new Error("Không tìm thấy slide nào trong file PPTX");
+      const pages = slideNames.map((k) => (zip[k] ? xmlText(strFromU8(zip[k]), /<a:p[ >]/g) : ""));
+      const text = pages.join("\n\n");
+      return { pages, text, kind: "pptx", status: text.trim() ? "ok" : "empty", error: text.trim() ? "" : "PPTX không có text (slide toàn ảnh?)." };
+    }
+    if (["txt", "md", "markdown", "py", "js", "ts", "java", "c", "cpp", "h", "hpp", "cs", "sql", "json", "html", "css", "csv", "log"].includes(ext) || mime.startsWith("text/")) {
+      const text = cleanText(new TextDecoder().decode(bytes));
+      return { pages: [text], text, kind: ext === "md" ? "md" : "text", status: text ? "ok" : "empty", error: text ? "" : "File rỗng." };
+    }
+    if (mime === "image/jpeg" || mime === "image/png" || ["jpg", "jpeg", "png"].includes(ext)) {
+      const ocr = await aiComplete(
+        "Transcribe ALL text visible in this study-material image exactly, preserving line breaks, code indentation, formulas and table structure as plain text. Do not translate, do not add commentary. If there is a diagram, describe its labels and connections briefly in [brackets] after the transcribed text.",
+        { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+        [{ dataBase64: Buffer.from(bytes).toString("base64"),
+           mimeType: mime === "image/png" || ext === "png" ? "image/png" : "image/jpeg" }],
+      );
+      const text = cleanText(ocr.data.text ?? "");
+      const note = ocr.fellBack ? `OCR bằng ${ocr.label} vì provider chính lỗi: ${ocr.fallbackReason}` : "";
+      return { pages: [text], text, kind: "image", status: text ? "ok" : "empty",
+        error: text ? note : "OCR không đọc được text nào trong ảnh." };
+    }
+    return { pages: [], text: "", kind: ext || "file", status: "unsupported",
+      error: `Chưa hỗ trợ trích xuất .${ext}. File vẫn được lưu; hãy dán text thủ công ở phần chi tiết tài liệu.` };
+  } catch (e) {
+    return { pages: [], text: "", kind: ext || "file", status: "error",
+      error: `Trích xuất thất bại: ${e?.message ?? e}. File vẫn được lưu; hãy dán text thủ công.` };
+  }
+}
+
+const MAX_FILE_BYTES = 12 * 1024 * 1024;
+const fmtMB = (n) => `${(n / (1024 * 1024)).toFixed(1).replace(".", ",")}MB`;
+
+async function storeMaterial(args, bytes) {
+  if (bytes.length === 0) throw new Error(`File ${args.name} rỗng (0 byte), không upload được.`);
+  if (bytes.length > MAX_FILE_BYTES) {
+    throw new Error(`File ${args.name} nặng ${fmtMB(bytes.length)}, vượt giới hạn 12MB/file. Hãy nén hoặc chia nhỏ file rồi upload lại.`);
+  }
+  const course = find("courses", args.courseId);
+  if (!course) throw new Error("Không tìm thấy môn học để lưu tài liệu. Hãy tải lại trang rồi thử lại.");
+  if (args.weekId != null) {
+    const week = find("weeks", args.weekId);
+    if (!week || week.courseId !== args.courseId) throw new Error("Tuần/chương đã chọn không thuộc môn này. Hãy chọn lại tuần rồi upload lại.");
+  }
+  const extracted = await extractFile(args.name, args.mime ?? "", bytes);
+  const blobKey = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${args.name.replace(/[^\w.\-]+/g, "_")}`;
+  let blobError = "";
+  try {
+    writeFileSync(join(FILES_DIR, blobKey), bytes);
+  } catch (e) {
+    blobError = `Không lưu được file gốc (${e?.message ?? e}); text đã trích vẫn dùng được.`;
+  }
+  const row = {
+    id: nextId("materials"), courseId: args.courseId, weekId: args.weekId ?? null,
+    name: args.name, kind: extracted.kind, mime: args.mime ?? "", size: bytes.length,
+    blobKey: blobError ? null : blobKey,
+    extractStatus: extracted.status,
+    extractError: [extracted.error, blobError].filter(Boolean).join(" "),
+    pagesJson: JSON.stringify(extracted.pages), text: extracted.text,
+    charCount: extracted.text.length, createdAt: nowIso(),
+  };
+  db.materials.push(row);
+  const pages = extracted.pages.length;
+  return {
+    id: row.id, extractStatus: extracted.status, extractError: row.extractError,
+    charCount: extracted.text.length, pageCount: pages,
+    message: extracted.status === "ok"
+      ? `Đã upload ${args.name}: ${pages > 1 ? `${pages} trang, ` : ""}${extracted.text.length.toLocaleString("vi-VN")} ký tự đã trích xuất.${blobError ? " " + blobError : ""}`
+      : `Đã lưu ${args.name} nhưng chưa trích xuất được text: ${row.extractError}`,
+  };
+}
+
+/* ---------------- corpus + prompt ---------------- */
+
+function scopeMaterials(args) {
+  if (args.scope === "material" && args.materialId) {
+    const rows = db.materials.filter((m) => m.id === args.materialId);
+    return { mats: rows, label: rows[0] ? `File: ${rows[0].name}` : "1 file" };
+  }
+  if (args.scope === "week" && args.weekId) {
+    const rows = db.materials.filter((m) => m.weekId === args.weekId);
+    const wk = find("weeks", args.weekId);
+    return { mats: rows, label: wk ? wk.title : "1 tuần" };
+  }
+  return { mats: db.materials.filter((m) => m.courseId === args.courseId), label: "Cả môn" };
+}
+
+const CORPUS_CAP = 56000;
+const GEMINI_CORPUS_CAP = 240000;
+
+function buildCorpus(mats, cap = CORPUS_CAP) {
+  const usable = mats.filter((m) => m.text.trim().length > 0);
+  const totalChars = usable.reduce((s, m) => s + m.text.length, 0);
+  const parts = [];
+  for (const m of usable) {
+    const pages = parseJson(m.pagesJson, []);
+    const share = totalChars > cap ? Math.max(1500, Math.floor((m.text.length / totalChars) * cap)) : m.text.length;
+    if (pages.length > 1) {
+      const perPage = Math.max(300, Math.floor(share / pages.length));
+      parts.push(pages.map((p, i) => `[Nguồn: ${m.name} · trang ${i + 1}]\n${p.slice(0, perPage)}`).join("\n\n"));
+    } else {
+      parts.push(`[Nguồn: ${m.name}]\n${m.text.slice(0, share)}`);
+    }
+  }
+  return { corpus: parts.join("\n\n---\n\n").slice(0, cap + 4000), totalChars, usedNames: usable.map((m) => m.name) };
+}
+
+function basePrompt(courseName, depth, corpus) {
+  const depthRule =
+    depth === "faithful" ? "Bám sát tài liệu tuyệt đối, không thêm kiến thức ngoài."
+    : depth === "expanded" ? "Ưu tiên giải thích mở rộng cho hiểu sâu, nhưng vẫn ghi nguồn cho phần lấy từ tài liệu."
+    : "Mỗi nội dung tách rõ: phần 'từ tài liệu' (kèm nguồn) và phần 'giải thích thêm' (kiến thức mở rộng giúp hiểu sâu, ghi rõ là giải thích thêm).";
+  return [
+    `Bạn là gia sư Computer Science cho sinh viên Việt Nam học môn "${courseName}". Tài liệu gốc chủ yếu tiếng Anh.`,
+    `Quy tắc: giải thích bằng tiếng Việt, giữ nguyên thuật ngữ tiếng Anh (kèm nghĩa Việt khi cần). ${depthRule}`,
+    `Mỗi mục phải gắn nguồn dạng "tên file · trang N" lấy từ các marker [Nguồn: ...] trong tài liệu; nếu không xác định được trang thì ghi tên file. Tuyệt đối không bịa nguồn, không bịa nội dung không có trong tài liệu ở phần 'từ tài liệu'. Bỏ qua header/footer/số trang/mục lục khi chọn khái niệm. Ưu tiên định nghĩa, thuật toán, công thức độ phức tạp, code snippet.`,
+    `\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`,
+  ].join("\n");
+}
+
+/* ---------------- JSON schema cho từng loại nội dung ---------------- */
+
+const str = { type: "string" };
+const strArr = { type: "array", items: str };
+const obj = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required });
+const arrOf = (items) => ({ type: "array", items });
+const testSchema = arrOf(obj({ stdin: str, expected: str }));
+
+const GEN_SCHEMAS = {
+  summary: obj({
+    title: str, shortMarkdown: str,
+    sections: arrOf(obj({ concept: str, termEn: str, termVi: str, fromDoc: str, extra: str, example: str, pitfalls: str, source: str })),
+    glossary: arrOf(obj({ en: str, vi: str, note: str })),
+  }),
+  mindmap: obj({ title: str, nodes: arrOf(obj({ id: str, parentId: str, label: str, detail: str, source: str })) }),
+  flashcards: obj({ cards: arrOf(obj({
+    front: str, back: str, kind: { type: "string", enum: ["definition", "cloze", "qa", "output"] },
+    concept: str, source: str })) }),
+  quiz: obj({ title: str, questions: arrOf(obj({
+    kind: { type: "string", enum: ["mcq", "tf", "short"] }, question: str, options: strArr,
+    answerIndex: { type: "integer" }, answerText: str, explanation: str, concept: str, source: str })) }),
+  exercises: obj({ title: str, exercises: arrOf(obj({
+    kind: { type: "string", enum: ["code", "bug", "output", "fill"] }, title: str, prompt: str,
+    concept: str, source: str, language: str, starterCode: str, tests: testSchema,
+    hints: strArr, solution: str, explanation: str })) }),
+  exam: obj({ title: str, questions: arrOf(obj({
+    kind: { type: "string", enum: ["mcq", "tf", "short", "essay", "code"] }, question: str, options: strArr,
+    answerIndex: { type: "integer" }, answerText: str, explanation: str, concept: str, weekLabel: str,
+    source: str, points: { type: "number" }, language: str, starterCode: str, tests: testSchema })) }),
+  cheatsheet: obj({ title: str, markdown: str }),
+};
+GEN_SCHEMAS.conceptmap = GEN_SCHEMAS.mindmap;
+
+const GEN_LABEL = {
+  summary: "Tóm tắt", mindmap: "Mindmap", conceptmap: "Bản đồ khái niệm",
+  flashcards: "Flashcard", quiz: "Quiz", exercises: "Bài tập", exam: "Đề luyện thi", cheatsheet: "Cheat sheet",
+};
+
+async function generateContent(args) {
+  const course = find("courses", args.courseId);
+  if (!course) throw new Error("Không tìm thấy môn học");
+  const { mats, label } = scopeMaterials(args);
+  const cap = settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP;
+  const { corpus, totalChars, usedNames } = buildCorpus(mats, cap);
+  if (totalChars < 400) {
+    throw new Error(mats.length === 0
+      ? "Chưa có tài liệu nào trong phạm vi đã chọn. Hãy upload materials trước rồi bấm tạo."
+      : `Tài liệu trong phạm vi này chỉ có ${totalChars} ký tự text trích xuất được — quá ít để tạo nội dung đáng tin. Kiểm tra trạng thái trích xuất của từng file, hoặc dán text thủ công.`);
+  }
+  const base = basePrompt(course.name, course.depth, corpus);
+  const diff = args.difficulty === "easy" ? "dễ, kiểm tra khái niệm cơ bản"
+    : args.difficulty === "hard" ? "khó, vận dụng và phân tích như đề thi thật" : "trung bình, hiểu và vận dụng cơ bản";
+  const lang = args.language || course.language;
+  const fmt = args.examFormat || course.examFormat;
+  const count = args.count ?? 12;
+
+  const promptFor = () => {
+    switch (args.type) {
+      case "summary":
+        return `${base}\n\nNhiệm vụ: tạo tóm tắt học tập. shortMarkdown là bản 5 phút. sections: ${Math.min(count, 14)} khái niệm quan trọng nhất, mỗi khái niệm tách fromDoc (từ tài liệu) và extra (giải thích thêm). glossary: thuật ngữ Anh-Việt xuất hiện trong tài liệu.`;
+      case "mindmap": case "conceptmap": {
+        const extra = args.type === "conceptmap"
+          ? "Đây là BẢN ĐỒ KHÁI NIỆM nối các tuần/chương: node cấp 1 là các tuần/chủ đề lớn, thể hiện khái niệm nào là nền của khái niệm nào qua cấu trúc cây và detail ghi rõ quan hệ."
+          : "Đây là MINDMAP của phạm vi đã chọn: node gốc là chủ đề chính, tối đa 4 cấp.";
+        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tổng ${Math.min(Math.max(count, 12), 45)} node. Label ngắn gọn giữ thuật ngữ Anh, detail giải thích tiếng Việt 1-3 câu kèm nguồn.`;
+      }
+      case "flashcards":
+        return `${base}\n\nNhiệm vụ: tạo ${count} flashcard ôn tập độ khó ${diff}. Trộn các loại: definition, cloze (chỗ trống ___), qa, output (đoán output code ngắn nếu tài liệu có code). Mặt trước ngắn, mặt sau chính xác kèm giải thích ngắn. Không tạo thẻ trùng ý.`;
+      case "quiz":
+        return `${base}\n\nNhiệm vụ: tạo quiz ${count} câu độ khó ${diff}: trộn trắc nghiệm 4 lựa chọn (mcq), đúng/sai (tf), điền ngắn (short). Lựa chọn nhiễu hợp lý, dựa trên lỗi hiểu sai thường gặp. Mỗi câu có explanation tiếng Việt và nguồn.`;
+      case "exercises":
+        return `${base}\n\nNhiệm vụ: tạo ${count} bài tập độ khó ${diff} bằng ngôn ngữ ${lang}, bám khái niệm trong tài liệu. Sinh viên TỰ VIẾT code nên bài 'code' chỉ cho starterCode khung tối thiểu. Trộn: code (đọc stdin, in stdout, 3-5 test stdin/expected chính xác), bug (code có lỗi trong prompt, tests chấm bản sửa), output (đoán output, tests rỗng), fill (điền ___ , tests chấm chương trình hoàn chỉnh). hints đúng 3 tầng. solution chạy được, explanation kèm độ phức tạp. Kiểm tra kỹ expected output.`;
+      case "exam": {
+        const fmtRule = fmt === "mcq" ? "Toàn bộ là trắc nghiệm/đúng-sai/điền ngắn."
+          : fmt === "code" ? "Chủ yếu bài code có test case chấm tự động, kèm ít câu khái niệm."
+          : fmt === "essay" ? "Chủ yếu tự luận ngắn có rubric, kèm ít trắc nghiệm."
+          : "Trộn trắc nghiệm, điền ngắn, tự luận ngắn và bài code có test case.";
+        return `${base}\n\nNhiệm vụ: tạo đề luyện thi ${count} câu độ khó ${diff}, phủ đều các tuần/chủ đề. ${fmtRule} Mỗi câu có points (tổng khoảng 10), concept, weekLabel, nguồn, explanation. Câu code: language=${lang}, starterCode khung, tests chính xác. Câu essay/short: answerText là đáp án mẫu/rubric.`;
+      }
+      case "cheatsheet":
+        return `${base}\n\nNhiệm vụ: tạo cheat sheet ôn thi 1 trang Markdown: bảng độ phức tạp/công thức, định nghĩa cốt lõi, quy trình thuật toán, bẫy thường gặp. Ngắn gọn, dày thông tin, kèm nguồn rút gọn.`;
+      default:
+        throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
+    }
+  };
+  const jsonSchema = GEN_SCHEMAS[args.type];
+  if (!jsonSchema) throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
+
+  const providerKey = settings.provider === "gemini" ? `gemini:${settings.geminiModel}` : `ollama:${settings.ollamaModel}`;
+  const cacheKey = hashText([args.courseId, args.scope, args.weekId ?? "", args.materialId ?? "",
+    args.type, count, args.difficulty, lang, fmt, course.depth, providerKey, hashText(corpus)].join("|"));
+
+  let payload = null;
+  let providerLabel = providerLabelOf(settings.provider);
+  let note = "";
+  if (!args.forceRefresh) {
+    const cached = db.genCache.find((c) => c.cacheKey === cacheKey);
+    if (cached) {
+      payload = parseJson(cached.payloadJson, null);
+      if (payload) {
+        providerLabel = cached.providerLabel || providerLabel;
+        note = " (dùng bản cache, không gọi AI lại — tick 'Tạo mới' nếu muốn sinh lại)";
+      }
+    }
+  }
+  if (!payload) {
+    const result = await aiComplete(promptFor(), jsonSchema);
+    payload = result.data;
+    providerLabel = result.label;
+    note = fallbackNote(result);
+    if (!result.fellBack) {
+      removeWhere("genCache", (c) => c.cacheKey === cacheKey);
+      db.genCache.push({ id: nextId("genCache"), cacheKey, type: args.type,
+        title: payload.title ?? "", payloadJson: JSON.stringify(payload), providerLabel, createdAt: nowIso() });
+    }
+  }
+
+  const scopeLabel = `${label} · ${usedNames.length} file · ${providerLabel}`;
+  const save = (title) => {
+    const row = { id: nextId("generated"), courseId: args.courseId,
+      weekId: args.scope === "week" ? (args.weekId ?? null) : null,
+      type: args.type, title, payloadJson: JSON.stringify(payload), scopeLabel,
+      createdAt: nowIso(), updatedAt: nowIso() };
+    db.generated.push(row);
+    return row.id;
+  };
+  const titleOf = (fb) => (typeof payload.title === "string" && payload.title ? payload.title : fb);
+  const arrLen = (key) => (Array.isArray(payload[key]) ? payload[key].length : 0);
+
+  switch (args.type) {
+    case "summary":
+      return { id: save(titleOf(`Tóm tắt · ${label}`)), added: arrLen("sections"),
+        message: `Đã tạo tóm tắt ${arrLen("sections")} khái niệm từ ${usedNames.length} file bằng ${providerLabel}.${note}` };
+    case "mindmap": case "conceptmap":
+      return { id: save(titleOf(`${GEN_LABEL[args.type]} · ${label}`)), added: arrLen("nodes"),
+        message: `Đã tạo ${GEN_LABEL[args.type].toLowerCase()} ${arrLen("nodes")} node bằng ${providerLabel}.${note}` };
+    case "flashcards": {
+      const cards = payload.cards ?? [];
+      const seen = new Set(db.flashcards.filter((c) => c.courseId === args.courseId)
+        .map((c) => c.front.trim().toLowerCase()));
+      const fresh = cards.filter((c) => c.front && c.back && !seen.has(c.front.trim().toLowerCase()));
+      for (const c of fresh) {
+        db.flashcards.push({ id: nextId("flashcards"), courseId: args.courseId,
+          weekId: args.scope === "week" ? (args.weekId ?? null) : null,
+          front: c.front, back: c.back, kind: c.kind ?? "qa", concept: c.concept ?? "", source: c.source ?? "",
+          ef: 2.5, intervalDays: 0, reps: 0, lapses: 0, dueAt: nowIso(), createdAt: nowIso() });
+      }
+      return { id: 0, added: fresh.length,
+        message: `Đã thêm ${fresh.length} flashcard mới bằng ${providerLabel}${cards.length - fresh.length > 0 ? ` (bỏ qua ${cards.length - fresh.length} thẻ trùng, tiến độ ôn cũ giữ nguyên)` : ""}.${note}` };
+    }
+    case "quiz":
+      return { id: save(titleOf(`Quiz · ${label}`)), added: arrLen("questions"),
+        message: `Đã tạo quiz ${arrLen("questions")} câu bằng ${providerLabel}.${note}` };
+    case "exercises":
+      return { id: save(titleOf(`Bài tập · ${label}`)), added: arrLen("exercises"),
+        message: `Đã tạo ${arrLen("exercises")} bài tập ${lang} bằng ${providerLabel}.${note}` };
+    case "exam":
+      return { id: save(titleOf(`Đề luyện thi · ${label}`)), added: arrLen("questions"),
+        message: `Đã tạo đề luyện thi ${arrLen("questions")} câu bằng ${providerLabel}.${note}` };
+    case "cheatsheet":
+      return { id: save(titleOf(`Cheat sheet · ${label}`)), added: 1,
+        message: `Đã tạo cheat sheet bằng ${providerLabel}.${note}` };
+    default:
+      throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
+  }
+}
+
+/* ---------------- compiler: Wandbox + Codapi ---------------- */
+
+const WANDBOX = {
+  python: { compiler: "cpython-3.13.18" },
+  javascript: { compiler: "nodejs-20.17.0" },
+  c: { compiler: "gcc-13.2.0-c", options: "warning" },
+  cpp: { compiler: "gcc-13.2.0", options: "warning,gnu++17" },
+  java: { compiler: "openjdk-jdk-21+35" },
+  sql: { compiler: "sqlite-3.46.1" },
+};
+const CODAPI = {
+  python: { sandbox: "python", file: "main.py" },
+  cpp: { sandbox: "cpp", file: "main.cpp" },
+  java: { sandbox: "java", file: "main.java" },
+  c: { sandbox: "gcc", file: "main.c" },
+  sql: { sandbox: "sqlite", file: "main.sql" },
+};
+
+async function runWandbox(language, code, stdin) {
+  const cfg = WANDBOX[language];
+  if (!cfg) throw new Error(`Ngôn ngữ ${language} chưa được hỗ trợ chạy.`);
+  let lastErr = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch("https://wandbox.org/api/compile.json", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ compiler: cfg.compiler, code, stdin, options: cfg.options ?? "" }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const data = await res.json();
+      const combinedErr = `${data.compiler_error ?? ""}${data.program_error ?? ""}`;
+      if (data.status === "126" || combinedErr.includes("OCI runtime error")) {
+        lastErr = "Sandbox đang quá tải (lỗi tài nguyên phía Wandbox)";
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      const timedOut = (data.signal ?? "") !== "" && (data.program_output ?? "") === "";
+      return { stdout: data.program_output ?? "", stderr: combinedErr,
+        status: data.status === "0" ? "ok" : timedOut ? "timeout-or-killed" : "error", runner: "Wandbox" };
+    } catch (e) {
+      lastErr = e?.name === "TimeoutError" ? "Chạy quá 20 giây (có thể vòng lặp vô hạn)" : String(e?.message ?? e);
+      if (lastErr.includes("20 giây")) return { stdout: "", stderr: lastErr, status: "timeout", runner: "Wandbox" };
+    }
+  }
+  throw new Error(lastErr || "Không chạy được code");
+}
+
+async function runCodapi(language, code) {
+  const cfg = CODAPI[language];
+  if (!cfg) throw new Error("Codapi không hỗ trợ ngôn ngữ này");
+  const body = language === "java"
+    ? code.replace(/public\s+class\s+Main/, "public class main").replace(/\bclass\s+Main\b/, "class main")
+    : code;
+  const res = await fetch("https://api.codapi.org/v1/exec", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sandbox: cfg.sandbox, command: "run", files: { [cfg.file]: body } }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await res.json();
+  const timedOut = !data.ok && (data.stderr ?? "").includes("timeout");
+  return { stdout: data.stdout ?? "",
+    stderr: timedOut ? "Chạy quá thời gian cho phép (có thể vòng lặp vô hạn). Kiểm tra điều kiện dừng rồi chạy lại." : (data.stderr ?? ""),
+    status: data.ok ? "ok" : timedOut ? "timeout" : "error", runner: "Codapi" };
+}
+
+async function runCodeOnce(language, code, stdin) {
+  try {
+    const r = await runWandbox(language, code, stdin);
+    if (r.status === "timeout" && !stdin && CODAPI[language]) {
+      try { return await runCodapi(language, code); } catch { return r; }
+    }
+    return r;
+  } catch (e) {
+    if (!stdin && CODAPI[language]) {
+      try { return await runCodapi(language, code); } catch { /* fall through */ }
+    }
+    return { stdout: "", stderr: `Không chạy được: ${e?.message ?? e}. Thử lại sau ít phút.`,
+      status: "runner-error", runner: "none" };
+  }
+}
+const normOut = (s) => s.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+
+/* ---------------- truy hồi cho hỏi đáp ---------------- */
+
+const STOP = new Set("the a an and or of to in is are for with on as by at from that this it be can what how why when which who does do la cua va trong cho voi mot cac duoc khong thi nhu the nao gi sao khi tai".split(" "));
+const tokens = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d")
+  .split(/[^a-z0-9+#.]+/).filter((t) => t.length > 2 && !STOP.has(t));
+
+function retrieve(mats, question, topN = 6) {
+  const q = new Set(tokens(question));
+  const chunks = [];
+  for (const m of mats) {
+    const pages = parseJson(m.pagesJson, []);
+    const units = pages.length > 1
+      ? pages.map((p, i) => ({ label: `${m.name} · trang ${i + 1}`, text: p }))
+      : [{ label: m.name, text: m.text }];
+    for (const u of units) {
+      for (const para of u.text.split(/\n{2,}/)) {
+        const t = para.trim();
+        if (t.length < 40) continue;
+        const ct = tokens(t);
+        let score = 0;
+        for (const tok of ct) if (q.has(tok)) score += 1;
+        score /= Math.sqrt(ct.length + 1);
+        if (score > 0) chunks.push({ source: u.label, text: t.slice(0, 1600), score });
+      }
+    }
+  }
+  return chunks.sort((a, b) => b.score - a.score).slice(0, topN);
+}
+
+/* ---------------- actions (cùng hợp đồng với bản Space) ---------------- */
+
+const okMsg = (message) => ({ ok: true, message });
+const reqStr = (v, label, max = 100000) => {
+  const s = typeof v === "string" ? v : "";
+  if (s.length > max) throw new Error(`${label} quá dài (tối đa ${max} ký tự).`);
+  return s;
+};
+
+function deleteCourseData(courseId) {
+  for (const m of db.materials.filter((x) => x.courseId === courseId)) {
+    if (m.blobKey) { try { unlinkSync(join(FILES_DIR, m.blobKey)); } catch { /* ignore */ } }
+  }
+  for (const t of ["highlights", "qa", "submissions", "attempts", "notes", "flashcards", "generated", "materials", "weeks"]) {
+    removeWhere(t, (r) => r.courseId === courseId);
+  }
+  removeWhere("courses", (r) => r.id === courseId);
+}
+
+const actions = {
+  async getState() {
+    const now = Date.now();
+    return {
+      courses: [...db.courses].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id).map((c) => ({
+        id: c.id, name: c.name, code: c.code ?? "", teacher: c.teacher ?? "", goal: c.goal ?? "",
+        language: c.language ?? "python", examFormat: c.examFormat ?? "mixed", depth: c.depth ?? "both",
+        color: c.color ?? "",
+        materialCount: db.materials.filter((m) => m.courseId === c.id).length,
+        dueCards: db.flashcards.filter((f) => f.courseId === c.id && new Date(f.dueAt).getTime() <= now).length,
+        cardCount: db.flashcards.filter((f) => f.courseId === c.id).length,
+        reviewedCards: db.flashcards.filter((f) => f.courseId === c.id && f.reps > 0).length,
+        generatedCount: db.generated.filter((g) => g.courseId === c.id).length,
+      })),
+      weeks: [...db.weeks].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id).map((w) => ({
+        id: w.id, courseId: w.courseId, title: w.title, sort: w.sort ?? 0,
+        materialCount: db.materials.filter((m) => m.weekId === w.id).length,
+      })),
+    };
+  },
+
+  async saveCourse(args) {
+    const name = reqStr(args.name, "Tên môn", 160).trim();
+    if (!name) throw new Error("Tên môn không được để trống.");
+    const values = { name, code: args.code ?? "", teacher: args.teacher ?? "", goal: args.goal ?? "",
+      language: args.language ?? "python", examFormat: args.examFormat ?? "mixed",
+      depth: args.depth ?? "both", color: args.color ?? "" };
+    if (args.id) {
+      const row = find("courses", args.id);
+      if (!row) throw new Error("Không tìm thấy môn học.");
+      Object.assign(row, values);
+      return { id: args.id, message: "Đã lưu môn học." };
+    }
+    const row = { id: nextId("courses"), ...values, sort: db.courses.length, createdAt: nowIso() };
+    db.courses.push(row);
+    return { id: row.id, message: "Đã tạo môn học." };
+  },
+
+  async deleteCourse(args) { deleteCourseData(args.id); return okMsg("Đã xóa môn học."); },
+
+  async saveWeek(args) {
+    const title = reqStr(args.title, "Tên tuần", 160).trim();
+    if (!title) throw new Error("Tên tuần/chương không được để trống.");
+    if (args.id) {
+      const row = find("weeks", args.id);
+      if (row) row.title = title;
+      return { id: args.id, message: "Đã đổi tên tuần/chương." };
+    }
+    const row = { id: nextId("weeks"), courseId: args.courseId, title,
+      sort: db.weeks.filter((w) => w.courseId === args.courseId).length, createdAt: nowIso() };
+    db.weeks.push(row);
+    return { id: row.id, message: "Đã thêm tuần/chương." };
+  },
+
+  async deleteWeek(args) {
+    for (const t of ["materials", "flashcards", "notes"]) {
+      for (const r of db[t]) if (r.weekId === args.id) r.weekId = null;
+    }
+    removeWhere("weeks", (w) => w.id === args.id);
+    return okMsg("Đã xóa tuần/chương (tài liệu được giữ lại, chuyển về chưa phân tuần).");
+  },
+
+  async listMaterials(args) {
+    return { materials: db.materials.filter((m) => m.courseId === args.courseId)
+      .sort((a, b) => b.id - a.id)
+      .map((m) => ({ id: m.id, weekId: m.weekId ?? null, name: m.name, kind: m.kind, size: m.size,
+        extractStatus: m.extractStatus, extractError: m.extractError, charCount: m.charCount,
+        pageCount: parseJson(m.pagesJson, []).length, createdAt: m.createdAt })) };
+  },
+
+  async getMaterial(args) {
+    const m = find("materials", args.id);
+    if (!m) throw new Error("Không tìm thấy tài liệu");
+    return { id: m.id, name: m.name, kind: m.kind, extractStatus: m.extractStatus,
+      extractError: m.extractError, pages: parseJson(m.pagesJson, []), text: m.text,
+      fileUrl: m.blobKey ? `/files/${encodeURIComponent(m.blobKey)}` : null,
+      highlights: db.highlights.filter((h) => h.materialId === args.id)
+        .map((h) => ({ id: h.id, quote: h.quote })) };
+  },
+
+  async uploadMaterial(args) {
+    let bytes;
+    try { bytes = Buffer.from(args.dataBase64 ?? "", "base64"); } catch {
+      throw new Error(`Dữ liệu file ${args.name} bị hỏng khi truyền lên. Hãy chọn lại file và upload lại.`);
+    }
+    return storeMaterial(args, new Uint8Array(bytes));
+  },
+
+  async uploadChunk(args) {
+    if (args.idx >= args.total) throw new Error("Chunk upload không hợp lệ. Hãy upload lại file.");
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    removeWhere("uploadChunks", (c) => new Date(c.createdAt).getTime() < cutoff);
+    removeWhere("uploadChunks", (c) => c.uploadId === args.uploadId && c.idx === args.idx);
+    db.uploadChunks.push({ id: nextId("uploadChunks"), uploadId: args.uploadId, idx: args.idx,
+      total: args.total, dataBase64: args.dataBase64, createdAt: nowIso() });
+    return { ok: true, received: db.uploadChunks.filter((c) => c.uploadId === args.uploadId).length, total: args.total };
+  },
+
+  async finalizeUpload(args) {
+    const chunks = db.uploadChunks.filter((c) => c.uploadId === args.uploadId).sort((a, b) => a.idx - b.idx);
+    const cleanup = () => removeWhere("uploadChunks", (c) => c.uploadId === args.uploadId);
+    const total = chunks[0]?.total ?? 0;
+    if (!chunks.length || chunks.length !== total || chunks.some((c, i) => c.idx !== i)) {
+      cleanup();
+      throw new Error(`Upload ${args.name} bị thiếu dữ liệu (nhận ${chunks.length}/${total || "?"} phần). Hãy upload lại file.`);
+    }
+    const bytes = Buffer.concat(chunks.map((c) => Buffer.from(c.dataBase64, "base64")));
+    if (bytes.length !== args.size) {
+      cleanup();
+      throw new Error(`File ${args.name} nhận được ${fmtMB(bytes.length)} nhưng file gốc là ${fmtMB(args.size)}. Hãy upload lại.`);
+    }
+    try {
+      return await storeMaterial(args, new Uint8Array(bytes));
+    } finally { cleanup(); }
+  },
+
+  async abortUpload(args) {
+    removeWhere("uploadChunks", (c) => c.uploadId === args.uploadId);
+    return okMsg("Đã hủy upload dở.");
+  },
+
+  async addTextMaterial(args) {
+    const text = cleanText(reqStr(args.text, "Nội dung text", 400000));
+    if (!args.name?.trim() || !text) throw new Error("Tên và nội dung tài liệu không được để trống.");
+    const row = { id: nextId("materials"), courseId: args.courseId, weekId: args.weekId ?? null,
+      name: args.name.trim(), kind: "text", mime: "", size: text.length, blobKey: null,
+      extractStatus: "ok", extractError: "", pagesJson: JSON.stringify([text]),
+      text, charCount: text.length, createdAt: nowIso() };
+    db.materials.push(row);
+    return { id: row.id, message: "Đã thêm tài liệu dạng text." };
+  },
+
+  async updateMaterialText(args) {
+    const m = find("materials", args.id);
+    if (!m) throw new Error("Không tìm thấy tài liệu");
+    const text = cleanText(reqStr(args.text, "Text tài liệu", 400000));
+    Object.assign(m, { text, pagesJson: JSON.stringify([text]), charCount: text.length,
+      extractStatus: text ? "ok" : "empty", extractError: text ? "" : "Text trống." });
+    return okMsg("Đã cập nhật text tài liệu.");
+  },
+
+  async moveMaterial(args) {
+    const m = find("materials", args.id);
+    if (m) m.weekId = args.weekId ?? null;
+    return okMsg("Đã chuyển tài liệu.");
+  },
+
+  async deleteMaterial(args) {
+    const m = find("materials", args.id);
+    if (m?.blobKey) { try { unlinkSync(join(FILES_DIR, m.blobKey)); } catch { /* ignore */ } }
+    removeWhere("highlights", (h) => h.materialId === args.id);
+    removeWhere("materials", (x) => x.id === args.id);
+    return okMsg("Đã xóa tài liệu.");
+  },
+
+  async generate(args) { return generateContent(args); },
+
+  async listGenerated(args) {
+    return { items: db.generated.filter((g) => g.courseId === args.courseId && (!args.type || g.type === args.type))
+      .sort((a, b) => b.id - a.id)
+      .map((g) => ({ id: g.id, weekId: g.weekId ?? null, type: g.type, title: g.title,
+        scopeLabel: g.scopeLabel, payloadJson: g.payloadJson, createdAt: g.createdAt })) };
+  },
+
+  async updateGenerated(args) {
+    JSON.parse(args.payloadJson);
+    const row = find("generated", args.id);
+    if (row) Object.assign(row, { title: args.title, payloadJson: args.payloadJson, updatedAt: nowIso() });
+    return okMsg("Đã lưu chỉnh sửa.");
+  },
+
+  async deleteGenerated(args) {
+    removeWhere("generated", (g) => g.id === args.id);
+    return okMsg("Đã xóa nội dung.");
+  },
+
+  async listFlashcards(args) {
+    return { cards: db.flashcards.filter((c) => c.courseId === args.courseId)
+      .sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt))
+      .map((c) => ({ id: c.id, weekId: c.weekId ?? null, front: c.front, back: c.back, kind: c.kind,
+        concept: c.concept, source: c.source, ef: c.ef, intervalDays: c.intervalDays,
+        reps: c.reps, lapses: c.lapses, dueAt: c.dueAt })) };
+  },
+
+  async saveFlashcard(args) {
+    const front = reqStr(args.front, "Mặt trước", 2000).trim();
+    const back = reqStr(args.back, "Mặt sau", 4000).trim();
+    if (!front || !back) throw new Error("Mặt trước và mặt sau flashcard không được để trống.");
+    if (args.id) {
+      const row = find("flashcards", args.id);
+      if (row) Object.assign(row, { front, back, concept: args.concept ?? "", source: args.source ?? "" });
+      return { id: args.id, message: "Đã lưu flashcard." };
+    }
+    const row = { id: nextId("flashcards"), courseId: args.courseId, weekId: args.weekId ?? null,
+      front, back, kind: "manual", concept: args.concept ?? "", source: args.source ?? "",
+      ef: 2.5, intervalDays: 0, reps: 0, lapses: 0, dueAt: nowIso(), createdAt: nowIso() };
+    db.flashcards.push(row);
+    return { id: row.id, message: "Đã thêm flashcard." };
+  },
+
+  async deleteFlashcard(args) {
+    removeWhere("flashcards", (c) => c.id === args.id);
+    return okMsg("Đã xóa flashcard.");
+  },
+
+  async reviewFlashcard(args) {
+    const card = find("flashcards", args.id);
+    if (!card) throw new Error("Không tìm thấy flashcard");
+    const q = [1, 3, 4, 5][args.grade] ?? 4;
+    let ef = Math.max(1.3, card.ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)));
+    let { reps, lapses } = card;
+    let interval;
+    if (q < 3) {
+      reps = 0; lapses += 1; interval = 10 / (60 * 24);
+    } else {
+      reps += 1;
+      interval = reps === 1 ? 1 : reps === 2 ? 3 : Math.round(card.intervalDays * ef);
+      if (args.grade === 1) interval = Math.max(1, Math.round(interval * 0.7));
+      if (args.grade === 3) interval = Math.round(interval * 1.3);
+    }
+    const dueAt = new Date(Date.now() + interval * 24 * 3600 * 1000).toISOString();
+    Object.assign(card, { ef, reps, lapses, intervalDays: interval, dueAt });
+    return { dueAt, intervalDays: interval,
+      message: interval < 1 ? "Sẽ ôn lại sau 10 phút." : `Ôn lại sau ${interval} ngày.` };
+  },
+
+  async saveAttempt(args) {
+    const row = { id: nextId("attempts"), courseId: args.courseId, generatedId: args.generatedId,
+      kind: args.kind, score: args.score, total: args.total, detailJson: args.detailJson ?? "{}",
+      createdAt: nowIso() };
+    db.attempts.push(row);
+    return { id: row.id, message: "Đã lưu kết quả." };
+  },
+
+  async listAttempts(args) {
+    return { attempts: db.attempts.filter((a) => a.courseId === args.courseId)
+      .sort((a, b) => b.id - a.id).slice(0, 100)
+      .map((a) => ({ id: a.id, generatedId: a.generatedId, kind: a.kind, score: a.score,
+        total: a.total, detailJson: a.detailJson, createdAt: a.createdAt })) };
+  },
+
+  async runCode(args) {
+    const tests = args.tests ?? [];
+    if (tests.length) {
+      const results = [];
+      for (const t of tests) {
+        const r = await runCodeOnce(args.language, args.code, t.stdin);
+        results.push({ stdin: t.stdin, expected: t.expected, actual: r.stdout, stderr: r.stderr,
+          pass: r.status === "ok" && normOut(r.stdout) === normOut(t.expected) });
+      }
+      const passed = results.filter((r) => r.pass).length;
+      db.submissions.push({ id: nextId("submissions"), courseId: args.courseId,
+        generatedId: args.generatedId ?? null, exerciseIndex: args.exerciseIndex ?? -1,
+        language: args.language, code: args.code, stdin: args.stdin ?? "",
+        stdout: results.map((r) => r.actual).join("\n---\n").slice(0, 20000),
+        stderr: results.map((r) => r.stderr).filter(Boolean).join("\n").slice(0, 20000),
+        status: passed === results.length ? "pass" : "fail", passed, total: results.length,
+        createdAt: nowIso() });
+      return { stdout: results[0]?.actual ?? "", stderr: results[0]?.stderr ?? "",
+        status: passed === results.length ? "pass" : "fail", runner: "Wandbox",
+        results, passed, total: results.length };
+    }
+    const r = await runCodeOnce(args.language, args.code, args.stdin ?? "");
+    db.submissions.push({ id: nextId("submissions"), courseId: args.courseId,
+      generatedId: args.generatedId ?? null, exerciseIndex: args.exerciseIndex ?? -1,
+      language: args.language, code: args.code, stdin: args.stdin ?? "",
+      stdout: r.stdout.slice(0, 20000), stderr: r.stderr.slice(0, 20000),
+      status: r.status, passed: 0, total: 0, createdAt: nowIso() });
+    return { ...r, results: [], passed: 0, total: 0 };
+  },
+
+  async listSubmissions(args) {
+    return { submissions: db.submissions.filter((s) => s.courseId === args.courseId)
+      .sort((a, b) => b.id - a.id).slice(0, 80)
+      .map((s) => ({ id: s.id, generatedId: s.generatedId ?? null, exerciseIndex: s.exerciseIndex,
+        language: s.language, code: s.code, status: s.status, passed: s.passed,
+        total: s.total, createdAt: s.createdAt })) };
+  },
+
+  async listNotes(args) {
+    return { notes: db.notes.filter((n) => n.courseId === args.courseId)
+      .sort((a, b) => (b.pinned - a.pinned) || (new Date(b.updatedAt) - new Date(a.updatedAt)))
+      .map((n) => ({ id: n.id, weekId: n.weekId ?? null, title: n.title, body: n.body,
+        pinned: n.pinned === 1, concept: n.concept, updatedAt: n.updatedAt })) };
+  },
+
+  async saveNote(args) {
+    const values = { courseId: args.courseId, weekId: args.weekId ?? null, title: args.title ?? "",
+      body: args.body ?? "", pinned: args.pinned ? 1 : 0, concept: args.concept ?? "", updatedAt: nowIso() };
+    if (args.id) {
+      const row = find("notes", args.id);
+      if (row) Object.assign(row, values);
+      return { id: args.id, message: "Đã lưu ghi chú." };
+    }
+    const row = { id: nextId("notes"), ...values, createdAt: nowIso() };
+    db.notes.push(row);
+    return { id: row.id, message: "Đã tạo ghi chú." };
+  },
+
+  async deleteNote(args) {
+    removeWhere("notes", (n) => n.id === args.id);
+    return okMsg("Đã xóa ghi chú.");
+  },
+
+  async askQuestion(args) {
+    const question = reqStr(args.question, "Câu hỏi", 2000).trim();
+    if (question.length < 2) throw new Error("Câu hỏi quá ngắn.");
+    const mats = db.materials.filter((m) => m.courseId === args.courseId);
+    const hits = retrieve(mats, question);
+    let answer;
+    let providerLabel = "";
+    if (!hits.length) {
+      answer = "Tài liệu của môn này chưa chứa đoạn nào liên quan trực tiếp tới câu hỏi (hoặc chưa upload/trích xuất được tài liệu). Hãy kiểm tra lại materials, hoặc hỏi bằng thuật ngữ tiếng Anh xuất hiện trong slide.";
+    } else {
+      const course = find("courses", args.courseId);
+      const out = await aiComplete(
+        [
+          `Bạn là gia sư môn "${course?.name ?? ""}". Trả lời câu hỏi bằng tiếng Việt, giữ thuật ngữ tiếng Anh, CHỈ dựa trên các đoạn tài liệu dưới đây. Trích nguồn bằng đúng nhãn trong marker [Nguồn: ...] sau mỗi ý lấy từ tài liệu. Nếu tài liệu không đủ để trả lời, nói rõ phần nào tài liệu không đề cập, và tách phần kiến thức bổ sung dưới tiêu đề "Giải thích thêm (ngoài tài liệu)".`,
+          `\nCâu hỏi: ${question}`,
+          `\nCác đoạn liên quan:\n${hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")}`,
+        ].join("\n"),
+        obj({ answer: str }),
+      );
+      providerLabel = out.label;
+      answer = `${out.data.answer}\n\n— Trả lời bằng ${out.label}${fallbackNote(out)}`;
+    }
+    const sources = hits.map((h) => ({ source: h.source, excerpt: h.text.slice(0, 500) }));
+    const row = { id: nextId("qa"), courseId: args.courseId, question, answer,
+      sourcesJson: JSON.stringify(sources), createdAt: nowIso() };
+    db.qa.push(row);
+    return { id: row.id, answer, providerLabel, sources };
+  },
+
+  async listQa(args) {
+    return { items: db.qa.filter((q) => q.courseId === args.courseId)
+      .sort((a, b) => b.id - a.id).slice(0, 50)
+      .map((r) => ({ id: r.id, question: r.question, answer: r.answer,
+        sources: parseJson(r.sourcesJson, []), createdAt: r.createdAt })) };
+  },
+
+  async feynman(args) {
+    const mats = db.materials.filter((m) => m.courseId === args.courseId);
+    const hits = retrieve(mats, `${args.topic} ${(args.explanation ?? "").slice(0, 500)}`, 10);
+    const { corpus, totalChars } = buildCorpus(mats, settings.provider === "gemini" ? GEMINI_CORPUS_CAP : CORPUS_CAP);
+    if (totalChars < 400) throw new Error("Môn này chưa có đủ tài liệu trích xuất để đối chiếu. Hãy upload materials trước.");
+    const context = hits.length
+      ? hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")
+      : corpus.slice(0, 30000);
+    const out = await aiComplete(
+      [
+        `Sinh viên đang dùng kỹ thuật Feynman: tự giảng lại chủ đề "${args.topic}". Đối chiếu bài giảng của sinh viên với tài liệu môn học dưới đây.`,
+        `covered: các ý sinh viên đã nói đúng và đủ. missing: khái niệm/ý quan trọng trong tài liệu mà sinh viên chưa nhắc tới, kèm lý do quan trọng và nguồn. misconceptions: chỗ sinh viên nói sai hoặc mơ hồ, chỉ rõ sai ở đâu. verdict: nhận xét tổng thể 2-3 câu tiếng Việt, thẳng thắn, gợi ý ôn lại phần nào. Chỉ dựa trên tài liệu; nếu tài liệu không đề cập chủ đề, nói rõ trong verdict.`,
+        `\nBài giảng của sinh viên:\n${args.explanation}`,
+        `\nTài liệu:\n${context}`,
+      ].join("\n"),
+      obj({ covered: strArr, missing: arrOf(obj({ concept: str, why: str, source: str })),
+        misconceptions: strArr, verdict: str }),
+    );
+    return { covered: out.data.covered ?? [], missing: out.data.missing ?? [],
+      misconceptions: out.data.misconceptions ?? [],
+      verdict: `${out.data.verdict ?? ""}${fallbackNote(out)}`, providerLabel: out.label };
+  },
+
+  async addHighlight(args) {
+    const row = { id: nextId("highlights"), courseId: args.courseId, materialId: args.materialId,
+      quote: args.quote, createdAt: nowIso() };
+    db.highlights.push(row);
+    return { id: row.id, message: "Đã lưu đoạn highlight." };
+  },
+
+  async deleteHighlight(args) {
+    removeWhere("highlights", (h) => h.id === args.id);
+    return okMsg("Đã xóa highlight.");
+  },
+
+  async dashboard(args) {
+    const mats = db.materials.filter((m) => m.courseId === args.courseId);
+    const cards = db.flashcards.filter((c) => c.courseId === args.courseId);
+    const attempts = db.attempts.filter((a) => a.courseId === args.courseId).sort((a, b) => b.id - a.id);
+    const gens = db.generated.filter((g) => g.courseId === args.courseId);
+    const subs = db.submissions.filter((s) => s.courseId === args.courseId);
+    const weak = new Map();
+    for (const a of attempts) {
+      const detail = parseJson(a.detailJson, {});
+      for (const [concept, v] of Object.entries(detail.perConcept ?? {})) {
+        const cur = weak.get(concept) ?? { wrong: 0, total: 0 };
+        cur.wrong += v.total - v.correct;
+        cur.total += v.total;
+        weak.set(concept, cur);
+      }
+    }
+    for (const c of cards) {
+      if (c.lapses > 0 && c.concept) {
+        const cur = weak.get(c.concept) ?? { wrong: 0, total: 0 };
+        cur.wrong += c.lapses;
+        cur.total += c.lapses + c.reps;
+        weak.set(c.concept, cur);
+      }
+    }
+    let totalExercises = 0;
+    let doneExercises = 0;
+    const doneKeys = new Set(subs.filter((s) => s.status === "pass").map((s) => `${s.generatedId}:${s.exerciseIndex}`));
+    for (const g of gens.filter((x) => x.type === "exercises")) {
+      const n = parseJson(g.payloadJson, {}).exercises?.length ?? 0;
+      totalExercises += n;
+      for (let i = 0; i < n; i++) if (doneKeys.has(`${g.id}:${i}`)) doneExercises += 1;
+    }
+    const now = Date.now();
+    return {
+      dueCards: cards.filter((c) => new Date(c.dueAt).getTime() <= now).length,
+      totalCards: cards.length, materialCount: mats.length,
+      weakConcepts: [...weak.entries()].map(([concept, v]) => ({ concept, ...v }))
+        .filter((w) => w.wrong > 0)
+        .sort((a, b) => b.wrong / Math.max(1, b.total) - a.wrong / Math.max(1, a.total)).slice(0, 8),
+      unfinishedExercises: totalExercises - doneExercises, totalExercises,
+      recentAttempts: attempts.slice(0, 5).map((a) => ({ kind: a.kind, score: a.score, total: a.total, createdAt: a.createdAt })),
+    };
+  },
+
+  async searchAll(args) {
+    const needle = (args.q ?? "").toLowerCase();
+    const courseName = (id) => find("courses", id)?.name ?? "";
+    const snippet = (text) => {
+      const i = (text ?? "").toLowerCase().indexOf(needle);
+      return i < 0 ? (text ?? "").slice(0, 160) : `…${text.slice(Math.max(0, i - 60), i + 120)}…`;
+    };
+    const results = [];
+    for (const c of db.courses) if (c.name.toLowerCase().includes(needle) || (c.code ?? "").toLowerCase().includes(needle))
+      results.push({ kind: "course", courseId: c.id, courseName: c.name, title: c.name, snippet: c.code ?? "", refId: c.id });
+    for (const m of db.materials) if (m.name.toLowerCase().includes(needle) || m.text.toLowerCase().includes(needle))
+      results.push({ kind: "material", courseId: m.courseId, courseName: courseName(m.courseId), title: m.name, snippet: snippet(m.text), refId: m.id });
+    for (const n of db.notes) if (`${n.title} ${n.body}`.toLowerCase().includes(needle))
+      results.push({ kind: "note", courseId: n.courseId, courseName: courseName(n.courseId), title: n.title || "Ghi chú", snippet: snippet(n.body), refId: n.id });
+    for (const f of db.flashcards) if (`${f.front} ${f.back} ${f.concept}`.toLowerCase().includes(needle))
+      results.push({ kind: "flashcard", courseId: f.courseId, courseName: courseName(f.courseId), title: f.front.slice(0, 90), snippet: snippet(f.back), refId: f.id });
+    for (const g of db.generated) if (g.title.toLowerCase().includes(needle))
+      results.push({ kind: g.type, courseId: g.courseId, courseName: courseName(g.courseId), title: g.title, snippet: g.scopeLabel, refId: g.id });
+    return { results: results.slice(0, 60) };
+  },
+
+  async getAiSettings() { return settingsView(); },
+
+  async saveAiSettings(args) {
+    const model = reqStr(args.geminiModel, "Tên model", 80).trim();
+    if (!/^[a-z0-9][a-z0-9.\-]*$/.test(model)) throw new Error("Tên model Gemini không hợp lệ.");
+    const next = { ...settings, provider: args.provider === "gemini" ? "gemini" : "builtin",
+      geminiModel: model, fallback: Boolean(args.fallback),
+      geminiApiKey: args.apiKey?.trim() ? args.apiKey.trim() : settings.geminiApiKey };
+    if (next.provider === "gemini" && !next.geminiApiKey) {
+      throw new Error("Chưa có Gemini API key. Dán key của bạn vào ô API key rồi lưu, hoặc chọn Ollama (local).");
+    }
+    settings = next;
+    saveSettings();
+    return settingsView(next.provider === "gemini"
+      ? `Đã lưu: dùng Gemini · ${next.geminiModel}${args.apiKey?.trim() ? " với key mới" : ""}.`
+      : `Đã lưu: dùng ${BUILTIN_LABEL} (model ${settings.ollamaModel}).`);
+  },
+
+  async deleteGeminiKey() {
+    settings = { ...settings, geminiApiKey: "", provider: "builtin" };
+    saveSettings();
+    return settingsView(`Đã xóa Gemini API key, chuyển về ${BUILTIN_LABEL}.`);
+  },
+
+  async testGeminiConnection(args) {
+    const key = args.apiKey?.trim() || settings.geminiApiKey;
+    const model = args.geminiModel?.trim() || settings.geminiModel;
+    if (!key) return { ok: false, model, message: "Chưa có API key để kiểm tra. Dán key vào ô API key rồi bấm Kiểm tra kết nối." };
+    try {
+      const text = await geminiRawText("Reply with exactly: OK", { timeoutMs: 30_000, apiKey: key, model });
+      return { ok: true, model, message: `Kết nối Gemini thành công với model ${model} (phản hồi: ${text.trim().slice(0, 40)}). Bấm Lưu để áp dụng.` };
+    } catch (e) {
+      return { ok: false, model, message: e?.message ?? String(e) };
+    }
+  },
+
+  async exportAll() {
+    const strip = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "blobKey")));
+    return { json: JSON.stringify({
+      app: "app-hoc-tap", version: 2, exportedAt: nowIso(),
+      courses: db.courses, weeks: db.weeks, materials: strip(db.materials),
+      generated: db.generated, flashcards: db.flashcards, attempts: db.attempts, notes: db.notes,
+    }, null, 2) };
+  },
+
+  async importAll(args) {
+    const data = parseJson(args.json ?? "", null);
+    const tables = ["courses", "weeks", "materials", "generated", "flashcards", "attempts", "notes"];
+    if (!data || typeof data !== "object") throw new Error("File không đúng định dạng backup của app. Dữ liệu hiện tại chưa bị thay đổi.");
+    for (const t of tables) {
+      if (data[t] !== undefined && (!Array.isArray(data[t]) || data[t].some((r) => !r || typeof r !== "object"))) {
+        throw new Error(`File backup hỏng ở phần "${t}". Dữ liệu hiện tại chưa bị thay đổi.`);
+      }
+    }
+    if (!Array.isArray(data.courses) || data.courses.some((c) => typeof c.name !== "string")) {
+      throw new Error("File không đúng định dạng backup của app. Dữ liệu hiện tại chưa bị thay đổi.");
+    }
+    // Backup từ bản Space dùng ISO string cho ngày giờ — khớp định dạng local.
+    const norm = (rows) => (rows ?? []).map((r) => ({ ...r }));
+    db.courses = norm(data.courses).map((c) => { const { semesterId, ...rest } = c; return rest; });
+    db.weeks = norm(data.weeks);
+    db.materials = norm(data.materials).map((m) => ({ ...m, blobKey: null }));
+    db.generated = norm(data.generated);
+    db.flashcards = norm(data.flashcards);
+    db.attempts = norm(data.attempts);
+    db.notes = norm(data.notes);
+    db.highlights = []; db.qa = []; db.submissions = []; db.genCache = [];
+    for (const t of TABLES) {
+      db.seq[t] = db[t].reduce((mx, r) => Math.max(mx, r.id ?? 0), 0);
+    }
+    return okMsg("Đã nhập dữ liệu backup (file gốc đính kèm không nằm trong backup, text trích xuất vẫn còn).");
+  },
+};
+
+/* ---------------- HTTP server ---------------- */
+
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml",
+  ".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8" };
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(payload);
+}
+
+async function serveFile(res, filePath) {
+  try {
+    const content = await readFile(filePath);
+    res.writeHead(200, { "Content-Type": MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream" });
+    res.end(content);
+  } catch {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Không tìm thấy file.");
+  }
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "POST" && url.pathname === "/actions") {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 30 * 1024 * 1024) {
+          sendJson(res, 413, { ok: false, message: "Dữ liệu gửi lên quá lớn (tối đa 12MB/file)." });
+          return;
+        }
+        chunks.push(chunk);
+      }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {
+        sendJson(res, 400, { ok: false, message: "Dữ liệu gửi lên không hợp lệ." });
+        return;
+      }
+      const handler = actions[body.action];
+      if (!handler) {
+        sendJson(res, 404, { ok: false, message: `Chức năng ${body.action} không tồn tại ở bản local.` });
+        return;
+      }
+      try {
+        const data = await handler(body.args ?? {});
+        saveDb();
+        sendJson(res, 200, { ok: true, data });
+      } catch (e) {
+        sendJson(res, 200, { ok: false, message: e?.message ?? String(e) });
+      }
+      return;
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/files/")) {
+      const name = normalize(decodeURIComponent(url.pathname.slice("/files/".length)));
+      if (name.includes("..") || name.includes("/") || name.includes("\\")) {
+        res.writeHead(400); res.end("Bad request"); return;
+      }
+      await serveFile(res, join(FILES_DIR, name));
+      return;
+    }
+    if (req.method === "GET") {
+      const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      const filePath = join(PUBLIC_DIR, normalize(rel));
+      if (!filePath.startsWith(PUBLIC_DIR) || !existsSync(filePath)) {
+        await serveFile(res, join(PUBLIC_DIR, "index.html"));
+        return;
+      }
+      await serveFile(res, filePath);
+      return;
+    }
+    res.writeHead(405); res.end("Method not allowed");
+  } catch (e) {
+    sendJson(res, 500, { ok: false, message: `Lỗi server local: ${e?.message ?? e}` });
+  }
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`App học tập (bản local) đang chạy tại http://127.0.0.1:${PORT}`);
+  console.log(`Dữ liệu lưu trong: ${DATA_DIR}`);
+  console.log(settings.geminiApiKey
+    ? `AI: ${settings.provider === "gemini" ? `Gemini · ${settings.geminiModel}` : `${BUILTIN_LABEL} · ${settings.ollamaModel}`}`
+    : "AI: chưa có Gemini API key — mở Cài đặt AI trong app để dán key, hoặc dùng Ollama (local).");
+  console.log("Nhấn Ctrl+C để dừng server.");
+});
