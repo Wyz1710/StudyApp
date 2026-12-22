@@ -6,6 +6,7 @@
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import { readFile } from "node:fs/promises";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +30,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.3.0";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.0";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -104,6 +105,8 @@ let settings = {
   fallback: rawSettings?.fallback !== false,
   ollamaHost: strSetting(rawSettings?.ollamaHost, "http://127.0.0.1:11434"),
   ollamaModel: strSetting(rawSettings?.ollamaModel, "llama3.1"),
+  lastGeminiTest: (rawSettings?.lastGeminiTest && typeof rawSettings.lastGeminiTest === "object")
+    ? rawSettings.lastGeminiTest : null,
 };
 if (process.env.OLLAMA_HOST) settings.ollamaHost = process.env.OLLAMA_HOST;
 if (process.env.OLLAMA_MODEL) settings.ollamaModel = process.env.OLLAMA_MODEL;
@@ -111,11 +114,32 @@ if (process.env.GEMINI_API_KEY) settings.geminiApiKey = process.env.GEMINI_API_K
 function saveSettings() {
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2));
 }
+function geminiApiStatus() {
+  const hasKey = Boolean(settings.geminiApiKey);
+  const keyHint = hasKey ? `••••${settings.geminiApiKey.slice(-4)}` : "";
+  const last = settings.lastGeminiTest;
+  const lastMatches = Boolean(last && hasKey && last.keyHint === keyHint);
+  let state, label;
+  if (!hasKey) { state = "no_key"; label = "CHƯA CÓ KEY"; }
+  else if (lastMatches && last.ok === false) { state = "error"; label = "KEY LỖI"; }
+  else if (settings.provider === "gemini") { state = "active"; label = "ĐANG ACTIVE"; }
+  else { state = "saved_not_selected"; label = "ĐÃ LƯU KEY — CHƯA CHỌN"; }
+  return { state, label, hasKey, keyHint,
+    provider: settings.provider, model: settings.geminiModel,
+    lastTest: lastMatches ? { at: last.at ?? "", ok: Boolean(last.ok),
+      message: String(last.message ?? "").slice(0, 300), model: last.model ?? "" } : null };
+}
+function recordGeminiTest(key, model, ok, message) {
+  settings.lastGeminiTest = { at: nowIso(), ok, model,
+    keyHint: key ? `••••${key.slice(-4)}` : "",
+    message: String(message ?? "").slice(0, 300) };
+  saveSettings();
+}
 function settingsView(message = "") {
+  const apiStatus = geminiApiStatus();
   return {
     provider: settings.provider, geminiModel: settings.geminiModel, fallback: settings.fallback,
-    hasKey: Boolean(settings.geminiApiKey),
-    keyHint: settings.geminiApiKey ? `••••${settings.geminiApiKey.slice(-4)}` : "",
+    hasKey: apiStatus.hasKey, keyHint: apiStatus.keyHint, apiStatus,
     builtinLabel: BUILTIN_LABEL, builtinDesc: BUILTIN_DESC, keyStorageNote: KEY_STORAGE_NOTE,
     models: GEMINI_MODELS, message,
   };
@@ -141,69 +165,287 @@ function hashText(text) {
 
 class AiError extends Error {}
 
-function geminiErrorMessage(status, bodyText, model) {
+const GEMINI_LITE_MODEL = "gemini-3.5-flash-lite";
+// Tiến trình AI đang chạy (cho UI hiện trạng thái/heartbeat, không chứa key/prompt).
+let aiProgress = { active: false, provider: "", model: "", kind: "", attempt: 0,
+  startedAt: 0, lastChunkAt: 0, charsReceived: 0, phase: "",
+  doneChunks: 0, totalChunks: 0 };
+let aiInFlight = 0;
+function setAiProgress(patch) { aiProgress = { ...aiProgress, ...patch }; }
+function publicAiProgress() {
+  const now = Date.now();
+  return { ...aiProgress,
+    elapsedSec: aiProgress.active ? Math.floor((now - aiProgress.startedAt) / 1000) : 0,
+    idleSec: aiProgress.active && aiProgress.lastChunkAt
+      ? Math.floor((now - aiProgress.lastChunkAt) / 1000) : 0 };
+}
+
+function sanitizeAiDetail(detail, apiKey) {
+  let out = String(detail ?? "").slice(0, 300);
+  if (apiKey) out = out.split(apiKey).join("••••");
+  return out.replace(/AIza[0-9A-Za-z_-]{10,}/g, "••••");
+}
+
+function geminiErrorMessage(status, bodyText, model, apiKey = "") {
   let detail = "";
   try { detail = JSON.parse(bodyText)?.error?.message ?? ""; } catch { /* ignore */ }
+  detail = sanitizeAiDetail(detail, apiKey);
   const low = `${detail} ${bodyText}`.toLowerCase();
-  if (status === 400 && low.includes("api key")) {
-    return "Gemini từ chối API key (key sai hoặc đã bị thu hồi). Kiểm tra lại key trong Cài đặt AI, dán lại key đúng từ Google AI Studio.";
+  if ((status === 400 || status === 401) && (low.includes("api key") || low.includes("api_key"))) {
+    return "Gemini từ chối API key (key sai, đã bị thu hồi, hoặc dán thiếu ký tự). Dán lại key đúng từ Google AI Studio trong Cài đặt AI.";
   }
-  if (status === 401 || status === 403) {
-    return `Gemini từ chối quyền truy cập (HTTP ${status}). Key có thể chưa bật Gemini API hoặc bị giới hạn. Chi tiết: ${detail || "không có"}`;
+  if (status === 403) {
+    return `Gemini từ chối quyền truy cập (HTTP 403). Key có thể chưa bật Gemini API, bị giới hạn theo ứng dụng/IP, hoặc project chưa có quyền dùng model này.${detail ? ` Chi tiết: ${detail}` : ""}`;
   }
   if (status === 404) {
     return `Model Gemini "${model}" không tồn tại hoặc key chưa được dùng model này. Chọn model khác trong Cài đặt AI (mặc định ${DEFAULT_GEMINI_MODEL}).`;
   }
   if (status === 429 || low.includes("quota") || low.includes("resource_exhausted")) {
-    return "Gemini hết quota hoặc bị giới hạn tốc độ (rate limit). Chờ ít phút rồi thử lại, đổi sang Flash-Lite, hoặc bật fallback để dùng Ollama.";
+    return "Gemini hết quota hoặc bị giới hạn tốc độ (rate limit HTTP 429). App sẽ dùng AI dự phòng nếu đang bật fallback; nếu không, chờ ít phút rồi thử lại.";
   }
-  if (status >= 500) return `Máy chủ Gemini đang lỗi (HTTP ${status}). Thử lại sau ít phút${detail ? `. Chi tiết: ${detail}` : ""}.`;
+  if (status === 524 || status === 504) {
+    return `Gemini chưa kịp trả lời (HTTP ${status} — máy chủ chờ quá lâu). App đã tự thử lại; kiểm tra mạng rồi bấm thử lại.`;
+  }
+  if (status >= 500) return `Máy chủ Gemini đang lỗi tạm thời (HTTP ${status}). App đã tự thử lại${detail ? `. Chi tiết: ${detail}` : ""}.`;
   return `Gemini trả lỗi HTTP ${status}${detail ? `: ${detail}` : ""}. Kiểm tra Cài đặt AI rồi thử lại.`;
 }
 
-async function geminiRawText(prompt, { jsonSchema = null, images = [], timeoutMs = 270_000, apiKey = settings.geminiApiKey, model = settings.geminiModel } = {}) {
+// generationConfig.thinkingConfig.thinkingLevel cho Gemini 3+ (LOW/MEDIUM/HIGH;
+// gemini-3.8-flash không có MINIMAL nên thấp nhất là LOW). Gemini 2.5 dùng
+// thinkingBudget. Model lạ thì không gửi field để tránh HTTP 400.
+function geminiThinkingConfig(model, level = "low") {
+  const m = String(model ?? "").toLowerCase();
+  if (/^gemini-[34]/.test(m)) {
+    return { thinkingLevel: level === "medium" ? "MEDIUM" : level === "high" ? "HIGH" : "LOW" };
+  }
+  if (/^gemini-2\.5-.*flash/.test(m)) {
+    return { thinkingBudget: level === "low" ? 0 : 1024 };
+  }
+  return null;
+}
+
+function geminiMaxOutputTokens(kind, count) {
+  const n = Math.min(60, Math.max(1, Math.floor(Number(count)) || 12));
+  const byKind = {
+    test: 512, ocr: 8192, qa: 8192, feynman: 8192, summary: 16384,
+    mindmap: 16384, conceptmap: 16384, cheatsheet: 12288,
+    flashcards: Math.min(32768, 4096 + n * 700),
+    quiz: Math.min(32768, 4096 + n * 900),
+    exercises: Math.min(49152, 6144 + n * 2600),
+    exam: Math.min(49152, 6144 + n * 2600),
+  };
+  return byKind[kind] ?? 16384;
+}
+
+function geminiChunkText(data) {
+  const parts = data?.candidates?.[0]?.content?.parts ?? [];
+  return parts.filter((part) => !part.thought).map((part) => part.text ?? "").join("");
+}
+
+async function geminiOnce(prompt, { jsonSchema = null, images = [], apiKey, model,
+  thinkingLevel = "low", maxOutputTokens = 16384, stream = false,
+  timeoutMs = 600_000, idleTimeoutMs = 240_000, kind = "", attempt = 1 } = {}) {
   const parts = [{ text: prompt }];
   for (const img of images) parts.push({ inlineData: { mimeType: img.mimeType, data: img.dataBase64 } });
-  const generationConfig = {};
+  const generationConfig = { maxOutputTokens };
+  const thinkingConfig = geminiThinkingConfig(model, thinkingLevel);
+  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
   if (jsonSchema) {
     generationConfig.responseMimeType = "application/json";
     generationConfig.responseJsonSchema = jsonSchema;
   }
-  let res;
+  const controller = new AbortController();
+  let timedOut = "";
+  let idleTimer = null;
+  const armIdle = () => {
+    if (!stream) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = "idle"; controller.abort(); }, idleTimeoutMs);
+  };
+  const totalTimer = setTimeout(() => { timedOut = "total"; controller.abort(); }, timeoutMs);
+  const startedAt = Date.now();
+  setAiProgress({ active: true, provider: "gemini", model, kind, attempt,
+    startedAt, lastChunkAt: startedAt, charsReceived: 0,
+    phase: stream ? "đang chờ Gemini bắt đầu trả dữ liệu" : "đang chờ Gemini phản hồi" });
+  const timeoutError = () => {
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    const err = new AiError(timedOut === "idle"
+      ? `Gemini ngừng gửi dữ liệu giữa chừng (không có dữ liệu mới sau ${Math.round(idleTimeoutMs / 1000)} giây, model ${model}).`
+      : `Gemini chưa phản hồi sau ${secs} giây (model ${model}).`);
+    err.kind = "timeout"; err.retryable = true; err.model = model;
+    return err;
+  };
   try {
-    res = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (e) {
-    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
-      throw new AiError("Gemini phản hồi quá lâu (timeout). Giảm số lượng/phạm vi hoặc đổi sang Flash-Lite rồi thử lại.");
+    armIdle();
+    let res;
+    try {
+      res = await fetch(
+        `${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`,
+        { method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig }),
+          signal: controller.signal });
+    } catch (e) {
+      if (timedOut || e?.name === "TimeoutError" || e?.name === "AbortError") throw timeoutError();
+      const err = new AiError(`Không kết nối được tới Gemini (lỗi mạng: ${sanitizeAiDetail(e?.cause?.code ?? e?.message ?? e, apiKey)}). Kiểm tra kết nối internet/VPN rồi thử lại.`);
+      err.kind = "network"; err.retryable = true; err.model = model;
+      throw err;
     }
-    throw new AiError(`Không kết nối được tới Gemini (${e?.message ?? e}). Kiểm tra mạng rồi thử lại.`);
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => "");
+      const err = new AiError(geminiErrorMessage(res.status, bodyText, model, apiKey));
+      err.kind = "http"; err.httpStatus = res.status; err.model = model;
+      err.retryable = res.status >= 500;
+      throw err;
+    }
+    let text = "";
+    let finishReason = "";
+    let blockReason = "";
+    const absorb = (data) => {
+      if (data?.error) {
+        const status = Number(data.error.code) || 500;
+        const err = new AiError(geminiErrorMessage(status, JSON.stringify(data), model, apiKey));
+        err.kind = "http"; err.httpStatus = status; err.model = model;
+        err.retryable = status >= 500;
+        throw err;
+      }
+      blockReason = data?.promptFeedback?.blockReason ?? blockReason;
+      finishReason = data?.candidates?.[0]?.finishReason ?? finishReason;
+      const piece = geminiChunkText(data);
+      if (piece) {
+        text += piece;
+        setAiProgress({ charsReceived: text.length, lastChunkAt: Date.now(),
+          phase: "đang nhận dữ liệu từ Gemini" });
+      } else if (data?.candidates?.length) {
+        setAiProgress({ lastChunkAt: Date.now(), phase: "Gemini đang xử lý" });
+      }
+    };
+    if (stream && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          armIdle();
+          buffer += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buffer.indexOf("\n\n")) >= 0) {
+            const event = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            for (const line of event.split(/\r?\n/)) {
+              if (!line.startsWith("data:")) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === "[DONE]") continue;
+              try { absorb(JSON.parse(payload)); } catch (e) {
+                if (e instanceof AiError) throw e;
+                /* bỏ qua chunk SSE không đọc được, chunk sau vẫn còn */
+              }
+            }
+          }
+        }
+        buffer += decoder.decode();
+        for (const line of buffer.split(/\r?\n/)) {
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (payload && payload !== "[DONE]") {
+            try { absorb(JSON.parse(payload)); } catch (e) { if (e instanceof AiError) throw e; }
+          }
+        }
+      } catch (e) {
+        if (timedOut || e?.name === "AbortError") throw timeoutError();
+        if (e instanceof AiError) throw e;
+        const err = new AiError(`Mất kết nối khi đang nhận dữ liệu từ Gemini (${sanitizeAiDetail(e?.message ?? e, apiKey)}).`);
+        err.kind = "network"; err.retryable = true; err.model = model;
+        throw err;
+      }
+    } else {
+      const bodyText = await res.text().catch((e) => {
+        if (timedOut || e?.name === "AbortError") throw timeoutError();
+        throw e;
+      });
+      let data;
+      try { data = JSON.parse(bodyText); } catch {
+        const err = new AiError("Gemini trả về dữ liệu không đọc được. App sẽ thử lại; nếu lặp lại, kiểm tra mạng rồi thử lại.");
+        err.kind = "parse"; err.retryable = true; err.model = model;
+        throw err;
+      }
+      absorb(data);
+    }
+    if (blockReason) {
+      const err = new AiError(`Gemini chặn nội dung này (${blockReason}). Thử phạm vi tài liệu khác hoặc dùng Ollama.`);
+      err.kind = "blocked"; err.model = model;
+      throw err;
+    }
+    if (!text.trim() || finishReason === "MAX_TOKENS") {
+      const err = new AiError(finishReason === "MAX_TOKENS"
+        ? `Gemini dừng vì chạm giới hạn độ dài đầu ra (model ${model}).`
+        : `Gemini không trả nội dung${finishReason ? ` (${finishReason})` : ""} (model ${model}).`);
+      err.kind = finishReason === "MAX_TOKENS" ? "max_tokens" : "empty";
+      err.retryable = true; err.model = model; err.partialText = text;
+      throw err;
+    }
+    return { text, modelUsed: model, finishReason, elapsedMs: Date.now() - startedAt };
+  } finally {
+    clearTimeout(totalTimer);
+    clearTimeout(idleTimer);
   }
-  const bodyText = await res.text();
-  if (!res.ok) {
-    const err = new AiError(geminiErrorMessage(res.status, bodyText, model));
-    err.httpStatus = res.status;
-    throw err;
+}
+
+// Gọi Gemini có tự thử lại 1 lần khi timeout/lỗi mạng/5xx: lần thử lại hạ
+// thinking xuống LOW, riêng timeout thì chuyển Flash-Lite (nhanh hơn) và
+// ghi rõ model thực tế. Kiểm tra kết nối giữ nguyên model người dùng chọn.
+async function geminiCompleteInner(prompt, opts = {}) {
+  const apiKey = opts.apiKey ?? settings.geminiApiKey;
+  const model = opts.model ?? settings.geminiModel;
+  const kind = opts.kind ?? "";
+  const maxAttempts = opts.maxAttempts ?? 2;
+  const startedAt = Date.now();
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const isRetry = attempt > 1;
+    const useModel = isRetry && lastError?.kind === "timeout" && opts.switchModelOnRetry !== false
+      && model !== GEMINI_LITE_MODEL ? GEMINI_LITE_MODEL : model;
+    const timeoutMs = Array.isArray(opts.attemptTimeouts)
+      ? (opts.attemptTimeouts[attempt - 1] ?? opts.attemptTimeouts.at(-1))
+      : (opts.timeoutMs ?? 600_000);
+    try {
+      const out = await geminiOnce(prompt, {
+        jsonSchema: opts.jsonSchema ?? null, images: opts.images ?? [], apiKey,
+        model: useModel, kind, attempt, stream: Boolean(opts.stream),
+        thinkingLevel: isRetry ? "low" : (opts.thinkingLevel ?? "low"),
+        maxOutputTokens: (opts.maxOutputTokens ?? geminiMaxOutputTokens(kind, opts.count))
+          * (isRetry && lastError?.kind === "max_tokens" ? 2 : 1),
+        timeoutMs: opts.timeoutMs ?? (Number(process.env.STUDYAPP_GEMINI_TIMEOUT_MS) || timeoutMs),
+        idleTimeoutMs: opts.idleTimeoutMs ?? (Number(process.env.STUDYAPP_GEMINI_IDLE_MS) || 240_000),
+      });
+      return { ...out, attempts: attempt, elapsedMs: Date.now() - startedAt };
+    } catch (e) {
+      lastError = e;
+      const canRetry = attempt < maxAttempts && (e?.retryable || e?.kind === "max_tokens");
+      if (!canRetry) break;
+      setAiProgress({ phase: `Gemini lỗi (${e.kind ?? "lỗi"}), đang tự thử lại…`, attempt: attempt + 1 });
+      await new Promise((r) => setTimeout(r, 800));
+    }
   }
-  let data;
-  try { data = JSON.parse(bodyText); } catch {
-    throw new AiError("Gemini trả về dữ liệu không đọc được. Thử lại; nếu lặp lại, đổi model trong Cài đặt AI.");
+  if (lastError && maxAttempts > 1 && lastError.retryable) {
+    lastError.message = `${lastError.message} App đã tự thử lại ${maxAttempts - 1} lần vẫn không được — kiểm tra mạng rồi bấm thử lại, hoặc bật fallback để dùng Ollama.`;
   }
-  if (data.promptFeedback?.blockReason) {
-    throw new AiError(`Gemini chặn nội dung này (${data.promptFeedback.blockReason}). Thử phạm vi tài liệu khác hoặc dùng Ollama.`);
+  throw lastError ?? new AiError("Gemini không trả nội dung.");
+}
+
+async function geminiComplete(prompt, opts = {}) {
+  aiInFlight++;
+  try { return await geminiCompleteInner(prompt, opts); }
+  finally {
+    aiInFlight--;
+    if (aiInFlight <= 0) { aiInFlight = 0; setAiProgress({ active: false, phase: "", doneChunks: 0, totalChunks: 0 }); }
   }
-  const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
-  if (!text.trim()) {
-    const reason = data.candidates?.[0]?.finishReason ?? "";
-    throw new AiError(reason === "MAX_TOKENS"
-      ? "Gemini dừng vì nội dung sinh ra quá dài. Giảm số lượng/phạm vi rồi tạo lại."
-      : `Gemini không trả nội dung${reason ? ` (${reason})` : ""}. Thử lại hoặc đổi model.`);
-  }
-  return text;
+}
+
+async function geminiRawText(prompt, opts = {}) {
+  return (await geminiComplete(prompt, opts)).text;
 }
 
 async function ollamaRawText(prompt, { jsonSchema = null, images = [], timeoutMs = 270_000 } = {}) {
@@ -257,15 +499,27 @@ function validateShape(value, jsonSchema) {
   return "";
 }
 
-async function providerComplete(provider, prompt, jsonSchema, images) {
+async function providerComplete(provider, prompt, jsonSchema, images, aiOpts = {}) {
   let lastProblem = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     const fullPrompt = attempt === 0 ? prompt
       : `${prompt}\n\nLƯU Ý: lần trả lời trước không đúng định dạng (${lastProblem}). Chỉ trả về MỘT object JSON hợp lệ đúng cấu trúc yêu cầu, không kèm giải thích, không bọc trong code fence.\nJSON Schema bắt buộc:\n${JSON.stringify(jsonSchema)}`;
     let text;
+    let modelUsed = "";
     try {
       const opts = { jsonSchema: attempt === 0 ? jsonSchema : null, images };
-      text = provider === "gemini" ? await geminiRawText(fullPrompt, opts) : await ollamaRawText(fullPrompt, opts);
+      if (provider === "gemini") {
+        const out = await geminiComplete(fullPrompt, {
+          ...opts, kind: aiOpts.kind ?? "", count: aiOpts.count,
+          thinkingLevel: attempt === 0 ? (aiOpts.thinkingLevel ?? "low") : "low",
+          maxOutputTokens: aiOpts.maxOutputTokens ?? geminiMaxOutputTokens(aiOpts.kind, aiOpts.count),
+          stream: true,
+        });
+        text = out.text; modelUsed = out.modelUsed;
+      } else {
+        text = await ollamaRawText(fullPrompt, opts);
+        modelUsed = settings.ollamaModel;
+      }
     } catch (e) {
       if (attempt === 0 && e?.httpStatus === 400 && jsonSchema && !e.message.includes("API key")) {
         lastProblem = "API từ chối JSON schema";
@@ -278,7 +532,7 @@ async function providerComplete(provider, prompt, jsonSchema, images) {
       const parsed = JSON.parse(stripped);
       const problem = validateShape(parsed, jsonSchema);
       if (problem) throw new Error(problem);
-      return parsed;
+      return { data: parsed, modelUsed };
     } catch (e) {
       lastProblem = e.message.slice(0, 200);
       if (attempt === 1) {
@@ -289,24 +543,27 @@ async function providerComplete(provider, prompt, jsonSchema, images) {
   throw new AiError("AI không trả được nội dung hợp lệ. Thử lại sau.");
 }
 
-const providerLabelOf = (provider) =>
-  provider === "gemini" ? `Gemini · ${settings.geminiModel}` : `Ollama · ${settings.ollamaModel}`;
+const providerLabelOf = (provider, modelUsed = "") =>
+  provider === "gemini" ? `Gemini · ${modelUsed || settings.geminiModel}`
+    : `Ollama · ${modelUsed || settings.ollamaModel}`;
 
-async function aiComplete(prompt, jsonSchema, images = []) {
+async function aiComplete(prompt, jsonSchema, images = [], aiOpts = {}) {
   const primary = settings.provider === "gemini" ? "gemini" : "builtin";
   if (primary === "gemini" && !settings.geminiApiKey) {
     throw new Error("Đang chọn Gemini API nhưng chưa có API key. Vào Cài đặt AI dán key của bạn, hoặc chuyển sang Ollama (local).");
   }
   try {
-    const data = await providerComplete(primary, prompt, jsonSchema, images);
-    return { data, label: providerLabelOf(primary), fellBack: false, fallbackReason: "" };
+    const out = await providerComplete(primary, prompt, jsonSchema, images, aiOpts);
+    return { data: out.data, modelUsed: out.modelUsed,
+      label: providerLabelOf(primary, out.modelUsed), fellBack: false, fallbackReason: "" };
   } catch (e) {
     const reason = e?.message ?? String(e);
     if (!settings.fallback) throw new Error(reason);
     const other = primary === "gemini" ? "builtin" : "gemini";
     if (other === "gemini" && !settings.geminiApiKey) throw new Error(reason);
-    const data = await providerComplete(other, prompt, jsonSchema, images);
-    return { data, label: providerLabelOf(other), fellBack: true, fallbackReason: reason };
+    const out = await providerComplete(other, prompt, jsonSchema, images, aiOpts);
+    return { data: out.data, modelUsed: out.modelUsed,
+      label: providerLabelOf(other, out.modelUsed), fellBack: true, fallbackReason: reason };
   }
 }
 const fallbackNote = (r) => (r.fellBack ? ` Provider chính lỗi nên đã dùng ${r.label} thay thế (${r.fallbackReason})` : "");
@@ -367,6 +624,7 @@ async function extractFile(name, mime, bytes) {
         [{ dataBase64: Buffer.from(bytes).toString("base64"),
            mimeType: ["image/png", "image/webp", "image/gif"].includes(mime) ? mime
              : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "image/jpeg" }],
+        { kind: "ocr", thinkingLevel: "low", maxOutputTokens: geminiMaxOutputTokens("ocr") },
       );
       const text = cleanText(ocr.data.text ?? "");
       const note = ocr.fellBack ? `OCR bằng ${ocr.label} vì provider chính lỗi: ${ocr.fallbackReason}` : "";
@@ -441,7 +699,7 @@ function scopeMaterials(args) {
 }
 
 const CORPUS_CAP = 56000;
-const GEMINI_CORPUS_CAP = 240000;
+const GEMINI_CORPUS_CAP = 3600000;
 
 function buildCorpus(mats, cap = CORPUS_CAP) {
   const usable = mats.filter((m) => typeof m.text === "string" && m.text.trim().length > 0);
@@ -463,14 +721,46 @@ function buildCorpus(mats, cap = CORPUS_CAP) {
 function basePrompt(courseName, depth, corpus) {
   const depthRule =
     depth === "faithful" ? "Bám sát tài liệu tuyệt đối, không thêm kiến thức ngoài."
-    : depth === "expanded" ? "Ưu tiên giải thích mở rộng cho hiểu sâu, nhưng vẫn ghi nguồn cho phần lấy từ tài liệu."
-    : "Mỗi nội dung tách rõ: phần 'từ tài liệu' (kèm nguồn) và phần 'giải thích thêm' (kiến thức mở rộng giúp hiểu sâu, ghi rõ là giải thích thêm).";
-  return [
-    `Bạn là gia sư Computer Science cho sinh viên Việt Nam học môn "${courseName}". Tài liệu gốc chủ yếu tiếng Anh.`,
-    `Quy tắc: giải thích bằng tiếng Việt, giữ nguyên thuật ngữ tiếng Anh (kèm nghĩa Việt khi cần). ${depthRule}`,
-    `Mỗi mục phải gắn nguồn dạng "tên file · trang N" lấy từ các marker [Nguồn: ...] trong tài liệu; nếu không xác định được trang thì ghi tên file. Tuyệt đối không bịa nguồn, không bịa nội dung không có trong tài liệu ở phần 'từ tài liệu'. Bỏ qua header/footer/số trang/mục lục khi chọn khái niệm. Ưu tiên định nghĩa, thuật toán, công thức độ phức tạp, code snippet.`,
-    `\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`,
-  ].join("\n");
+    : depth === "expanded" ? "Giải thích mở rộng cho hiểu sâu, vẫn ghi nguồn phần lấy từ tài liệu."
+    : "Tách rõ phần từ tài liệu (kèm nguồn) và giải thích thêm.";
+  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. Giải thích tiếng Việt, giữ thuật ngữ Anh. ${depthRule} Mỗi mục gắn nguồn "tên file · trang N" từ marker [Nguồn: ...], không bịa nguồn/nội dung. Ưu tiên định nghĩa, thuật toán, độ phức tạp, code.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
+}
+
+// Chia TOÀN BỘ tài liệu thành chunk để chạy song song — phủ 100%, không bỏ
+// đoạn nào: đóng gói theo trang, trang quá dài thì cắt tại ranh giới ký tự
+// nhưng mọi ký tự đều nằm trong đúng một chunk.
+function corpusChunks(mats, chunkChars = 45000) {
+  const segments = [];
+  for (const m of mats) {
+    if (typeof m.text !== "string" || !m.text.trim()) continue;
+    const pages = parseJson(m.pagesJson, []);
+    if (pages.length > 1) {
+      pages.forEach((page, i) => {
+        if (page.trim()) segments.push({ source: `${m.name} · trang ${i + 1}`, text: page });
+      });
+    } else {
+      segments.push({ source: m.name, text: m.text });
+    }
+  }
+  const chunks = [];
+  let cur = [], curLen = 0;
+  const flush = () => { if (cur.length) { chunks.push(cur); cur = []; curLen = 0; } };
+  for (const seg of segments) {
+    if (seg.text.length > chunkChars) {
+      flush();
+      for (let i = 0; i < seg.text.length; i += chunkChars) {
+        chunks.push([{ source: seg.source, text: seg.text.slice(i, i + chunkChars) }]);
+      }
+      continue;
+    }
+    if (curLen + seg.text.length > chunkChars && cur.length) flush();
+    cur.push(seg); curLen += seg.text.length;
+  }
+  flush();
+  return chunks.map((segs) => ({
+    corpus: segs.map((x) => `[Nguồn: ${x.source}]\n${x.text}`).join("\n\n"),
+    chars: segs.reduce((sum, x) => sum + x.text.length, 0),
+  }));
 }
 
 /* ---------------- JSON schema cho từng loại nội dung ---------------- */
@@ -511,6 +801,62 @@ const GEN_LABEL = {
   flashcards: "Flashcard", quiz: "Quiz", exercises: "Bài tập", exam: "Đề luyện thi", cheatsheet: "Cheat sheet",
 };
 
+
+function mergeChunkPayloads(type, payloads, count) {
+  const dedupe = (items, keyFn) => {
+    const seen = new Set(); const out = [];
+    for (const item of items) {
+      const key = String(keyFn(item) ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (!key || seen.has(key)) continue;
+      seen.add(key); out.push(item);
+    }
+    return out;
+  };
+  const first = payloads[0] ?? {};
+  switch (type) {
+    case "flashcards":
+      return { cards: dedupe(payloads.flatMap((p) => p.cards ?? []), (c) => c.front).slice(0, count) };
+    case "quiz":
+      return { title: first.title ?? "Quiz",
+        questions: dedupe(payloads.flatMap((p) => p.questions ?? []), (q) => q.question).slice(0, count) };
+    case "exercises":
+      return { title: first.title ?? "Bài tập",
+        exercises: dedupe(payloads.flatMap((p) => p.exercises ?? []), (e) => `${e.title}|${e.prompt}`).slice(0, count) };
+    case "exam": {
+      const questions = dedupe(payloads.flatMap((p) => p.questions ?? []), (q) => q.question).slice(0, count);
+      const each = questions.length ? Math.round((10 / questions.length) * 100) / 100 : 0;
+      questions.forEach((q) => { q.points = each; });
+      return { title: first.title ?? "Đề luyện thi", questions };
+    }
+    case "summary":
+      return { title: first.title ?? "Tóm tắt",
+        shortMarkdown: payloads.map((p) => p.shortMarkdown ?? "").filter(Boolean).join("\n\n"),
+        sections: dedupe(payloads.flatMap((p) => p.sections ?? []), (x) => x.concept).slice(0, Math.max(count, 14)),
+        glossary: dedupe(payloads.flatMap((p) => p.glossary ?? []), (g) => g.en) };
+    case "mindmap": case "conceptmap": {
+      const nodes = [{ id: "root", parentId: "", label: first.title ?? "Tổng quan", detail: "", source: "" }];
+      payloads.forEach((p, ci) => {
+        for (const node of p.nodes ?? []) {
+          nodes.push({ ...node, id: `c${ci}-${node.id}`,
+            parentId: node.parentId ? `c${ci}-${node.parentId}` : "root" });
+        }
+      });
+      const seen = new Set(); const out = [];
+      for (const node of nodes) {
+        const key = `${node.parentId}|${String(node.label).trim().toLowerCase()}`;
+        if (node.id !== "root" && seen.has(key)) continue;
+        seen.add(key); out.push(node);
+      }
+      return { title: first.title ?? "Mindmap", nodes: out.slice(0, 90) };
+    }
+    case "cheatsheet":
+      return { title: first.title ?? "Cheat sheet",
+        markdown: payloads.map((p) => p.markdown ?? "").filter(Boolean).join("\n\n---\n\n") };
+    default:
+      return first;
+  }
+}
+
 async function generateContent(args) {
   const course = find("courses", args.courseId);
   if (!course) throw new Error("Không tìm thấy môn học");
@@ -522,14 +868,15 @@ async function generateContent(args) {
       ? "Chưa có tài liệu nào trong phạm vi đã chọn. Hãy upload materials trước rồi bấm tạo."
       : `Tài liệu trong phạm vi này chỉ có ${totalChars} ký tự text trích xuất được — quá ít để tạo nội dung đáng tin. Kiểm tra trạng thái trích xuất của từng file, hoặc dán text thủ công.`);
   }
-  const base = basePrompt(course.name, course.depth, corpus);
+  const baseFor = (corpusText) => basePrompt(course.name, course.depth, corpusText);
+  const base = baseFor(corpus);
   const diff = args.difficulty === "easy" ? "dễ, kiểm tra khái niệm cơ bản"
     : args.difficulty === "hard" ? "khó, vận dụng và phân tích như đề thi thật" : "trung bình, hiểu và vận dụng cơ bản";
   const lang = args.language || course.language;
   const fmt = args.examFormat || course.examFormat;
   const count = Math.min(60, Math.max(1, Math.floor(Number(args.count ?? 12)) || 12));
 
-  const promptFor = () => {
+  const promptFor = (corpusText = corpus, countOverride = count, partNote = "") => { const base = baseFor(corpusText); const count = countOverride;
     switch (args.type) {
       case "summary":
         return `${base}\n\nNhiệm vụ: tạo tóm tắt học tập. shortMarkdown là bản 5 phút. sections: ${Math.min(count, 14)} khái niệm quan trọng nhất, mỗi khái niệm tách fromDoc (từ tài liệu) và extra (giải thích thêm). glossary: thuật ngữ Anh-Việt xuất hiện trong tài liệu.`;
@@ -558,6 +905,8 @@ async function generateContent(args) {
         throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
     }
   };
+  const promptWithPart = (corpusText, countOverride, partNote) =>
+    promptFor(corpusText, countOverride) + (partNote ? `\n${partNote}` : "");
   const jsonSchema = GEN_SCHEMAS[args.type];
   if (!jsonSchema) throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
 
@@ -574,16 +923,75 @@ async function generateContent(args) {
       payload = parseJson(cached.payloadJson, null);
       if (payload) {
         providerLabel = cached.providerLabel || providerLabel;
-        note = " (dùng bản cache, không gọi AI lại — tick 'Tạo mới' nếu muốn sinh lại)";
+        note = " (dùng bản cache, không gọi AI lại — tick 'Tạo lại từ đầu' nếu muốn sinh lại)";
       }
     }
   }
   if (!payload) {
-    const result = await aiComplete(promptFor(), jsonSchema);
+    const aiOpts = {
+      kind: args.type, count,
+      thinkingLevel: ["exam", "exercises"].includes(args.type) ? "medium" : "low",
+      maxOutputTokens: geminiMaxOutputTokens(args.type, count),
+    };
+    const chunks = settings.provider === "gemini" && !process.env.STUDYAPP_DISABLE_PARALLEL
+      ? corpusChunks(mats) : [];
+    let result;
+    if (chunks.length > 1) {
+      // Song song phủ đủ 100% tài liệu, concurrency 3 tránh rate-limit.
+      const perChunk = Math.max(2, Math.ceil(count / chunks.length) + 1);
+      let done = 0;
+      setAiProgress({ active: true, provider: "gemini", model: settings.geminiModel,
+        kind: args.type, startedAt: Date.now(), doneChunks: 0, totalChunks: chunks.length,
+        phase: `đang tạo song song 0/${chunks.length} phần (phủ 100% tài liệu)` });
+      const results = new Array(chunks.length);
+      let nextIdx = 0;
+      const worker = async () => {
+        while (nextIdx < chunks.length) {
+          const i = nextIdx++;
+          const chunkKey = hashText(["chunk", args.type, perChunk, args.difficulty, lang, fmt,
+            course.depth, providerKey, hashText(chunks[i].corpus)].join("|"));
+          const cachedChunk = !args.forceRefresh
+            ? db.genCache.find((c) => c.cacheKey === chunkKey) : null;
+          const cachedPayload = cachedChunk ? parseJson(cachedChunk.payloadJson, null) : null;
+          if (cachedPayload) {
+            results[i] = { data: cachedPayload, label: cachedChunk.providerLabel, fellBack: false, fallbackReason: "", modelUsed: settings.geminiModel };
+          } else {
+            results[i] = await aiComplete(
+              promptWithPart(chunks[i].corpus, perChunk,
+                `Đây là phần ${i + 1}/${chunks.length} của tài liệu (các phần khác đang được xử lý song song). Chỉ tạo nội dung từ phần tài liệu này, đúng ${perChunk} mục nếu loại nội dung có số lượng.`),
+              jsonSchema, [], { ...aiOpts, count: perChunk,
+                maxOutputTokens: geminiMaxOutputTokens(args.type, perChunk) });
+            if (!results[i].fellBack && results[i].modelUsed === settings.geminiModel) {
+              removeWhere("genCache", (c) => c.cacheKey === chunkKey);
+              db.genCache.push({ id: nextId("genCache"), courseId: args.courseId, cacheKey,
+                type: `chunk:${args.type}`, title: "", payloadJson: JSON.stringify(results[i].data),
+                providerLabel: results[i].label, createdAt: nowIso() });
+            }
+          }
+          done++;
+          setAiProgress({ doneChunks: done, totalChunks: chunks.length,
+            phase: `đang tạo song song ${done}/${chunks.length} phần (phủ 100% tài liệu)` });
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+      } finally {
+        if (aiInFlight <= 0) setAiProgress({ active: false, phase: "", doneChunks: 0, totalChunks: 0 });
+      }
+      const labels = [...new Set(results.map((r) => r.label))];
+      result = { data: mergeChunkPayloads(args.type, results.map((r) => r.data), count),
+        label: labels.join(" + "), modelUsed: results[0]?.modelUsed ?? "",
+        fellBack: results.some((r) => r.fellBack),
+        fallbackReason: results.find((r) => r.fellBack)?.fallbackReason ?? "" };
+      note = ` (tạo song song ${chunks.length} phần, phủ 100% tài liệu)`;
+    } else {
+      result = await aiComplete(promptFor(), jsonSchema, [], aiOpts);
+      note = "";
+    }
     payload = result.data;
     providerLabel = result.label;
-    note = fallbackNote(result);
-    if (!result.fellBack) {
+    note += fallbackNote(result);
+    if (!result.fellBack && (!result.modelUsed || result.modelUsed === settings.geminiModel || settings.provider !== "gemini")) {
       removeWhere("genCache", (c) => c.cacheKey === cacheKey);
       db.genCache.push({ id: nextId("genCache"), courseId: args.courseId, cacheKey, type: args.type,
         title: payload.title ?? "", payloadJson: JSON.stringify(payload), providerLabel, createdAt: nowIso() });
@@ -722,6 +1130,26 @@ async function runCodapi(language, code) {
     status: data.ok ? "ok" : timedOut ? "timeout" : "error", runner: "Codapi" };
 }
 
+
+// JavaScript dự phòng chạy ngay trên máy người dùng khi Wandbox quá tải
+// (Codapi không có sandbox JS). Chỉ dùng khi không có stdin.
+function runLocalJs(code) {
+  const lines = [];
+  const sandbox = { console: { log: (...a) => lines.push(a.map(String).join(" ")),
+    error: (...a) => lines.push(a.map(String).join(" ")) } };
+  try {
+    runInNewContext(code, sandbox, { timeout: 2000 });
+    return { stdout: lines.join("\n") + (lines.length ? "\n" : ""), stderr: "",
+      status: "ok", runner: "Máy của bạn (dự phòng)" };
+  } catch (e) {
+    const timedOut = /timed out/i.test(e?.message ?? "");
+    return { stdout: lines.join("\n"), stderr: timedOut
+      ? "Chạy quá 2 giây (có thể vòng lặp vô hạn)."
+      : String(e?.message ?? e), status: timedOut ? "timeout" : "error",
+      runner: "Máy của bạn (dự phòng)" };
+  }
+}
+
 async function runCodeOnce(language, code, stdin) {
   try {
     const r = await runWandbox(language, code, stdin);
@@ -730,6 +1158,7 @@ async function runCodeOnce(language, code, stdin) {
     }
     return r;
   } catch (e) {
+    if (!stdin && language === "javascript") return runLocalJs(code);
     if (!stdin && CODAPI[language]) {
       try { return await runCodapi(language, code); } catch { /* fall through */ }
     }
@@ -1281,7 +1710,8 @@ const actions = {
           `\nCâu hỏi: ${question}`,
           `\nCác đoạn liên quan:\n${hits.map((h) => `[Nguồn: ${h.source}]\n${h.text}`).join("\n\n")}`,
         ].join("\n"),
-        obj({ answer: str }),
+        obj({ answer: str }), [],
+        { kind: "qa", thinkingLevel: "low", maxOutputTokens: geminiMaxOutputTokens("qa") },
       );
       providerLabel = out.label;
       answer = `${out.data.answer}\n\n— Trả lời bằng ${out.label}${fallbackNote(out)}`;
@@ -1318,7 +1748,8 @@ const actions = {
         `\nTài liệu:\n${context}`,
       ].join("\n"),
       obj({ covered: strArr, missing: arrOf(obj({ concept: str, why: str, source: str })),
-        misconceptions: strArr, verdict: str }),
+        misconceptions: strArr, verdict: str }), [],
+      { kind: "feynman", thinkingLevel: "low", maxOutputTokens: geminiMaxOutputTokens("feynman") },
     );
     return { covered: out.data.covered ?? [], missing: out.data.missing ?? [],
       misconceptions: out.data.misconceptions ?? [],
@@ -1408,6 +1839,8 @@ const actions = {
 
   async getAiSettings() { return settingsView(); },
 
+  async getAiProgress() { return publicAiProgress(); },
+
   async saveAiSettings(args) {
     const model = reqStr(args.geminiModel, "Tên model", 80).trim();
     if (!/^[a-z0-9][a-z0-9.\-]*$/.test(model)) throw new Error("Tên model Gemini không hợp lệ.");
@@ -1419,13 +1852,19 @@ const actions = {
     }
     settings = next;
     saveSettings();
+    if (next.provider === "gemini" && args.apiKey?.trim()) {
+      const test = await actions.testGeminiConnection({ apiKey: next.geminiApiKey, geminiModel: next.geminiModel });
+      return settingsView(test.ok
+        ? `Đã lưu key mới và kiểm tra thành công — Gemini ĐANG ACTIVE (${next.geminiModel}).`
+        : `Đã lưu key mới nhưng kiểm tra thất bại — KEY LỖI: ${test.message}`);
+    }
     return settingsView(next.provider === "gemini"
-      ? `Đã lưu: dùng Gemini · ${next.geminiModel}${args.apiKey?.trim() ? " với key mới" : ""}.`
-      : `Đã lưu: dùng ${BUILTIN_LABEL} (model ${settings.ollamaModel}).`);
+      ? `Đã lưu: Gemini ĐANG ACTIVE · ${next.geminiModel}.`
+      : `Đã lưu: dùng ${BUILTIN_LABEL} (model ${settings.ollamaModel}).${next.geminiApiKey ? " Key Gemini vẫn đã lưu, chưa chọn." : ""}`);
   },
 
   async deleteGeminiKey() {
-    settings = { ...settings, geminiApiKey: "", provider: "builtin" };
+    settings = { ...settings, geminiApiKey: "", provider: "builtin", lastGeminiTest: null };
     saveSettings();
     return settingsView(`Đã xóa Gemini API key, chuyển về ${BUILTIN_LABEL}.`);
   },
@@ -1434,11 +1873,21 @@ const actions = {
     const key = args.apiKey?.trim() || settings.geminiApiKey;
     const model = args.geminiModel?.trim() || settings.geminiModel;
     if (!key) return { ok: false, model, message: "Chưa có API key để kiểm tra. Dán key vào ô API key rồi bấm Kiểm tra kết nối." };
+    const startedAt = Date.now();
     try {
-      const text = await geminiRawText("Reply with exactly: OK", { timeoutMs: 30_000, apiKey: key, model });
-      return { ok: true, model, message: `Kết nối Gemini thành công với model ${model} (phản hồi: ${text.trim().slice(0, 40)}). Bấm Lưu để áp dụng.` };
+      const out = await geminiComplete("Reply with exactly: OK", {
+        kind: "test", apiKey: key, model, thinkingLevel: "low",
+        maxOutputTokens: geminiMaxOutputTokens("test"), stream: false,
+        attemptTimeouts: [45_000, 45_000], switchModelOnRetry: false,
+      });
+      const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      recordGeminiTest(key, model, true, `Kết nối thành công sau ${secs} giây.`);
+      return { ok: true, model, elapsedSec: secs, attempts: out.attempts,
+        message: `Kết nối Gemini thành công với model ${model} sau ${secs} giây${out.attempts > 1 ? " (lần thử lại)" : ""}. Bấm Lưu để áp dụng.` };
     } catch (e) {
-      return { ok: false, model, message: e?.message ?? String(e) };
+      const message = sanitizeAiDetail(e?.message ?? String(e), key);
+      recordGeminiTest(key, model, false, message);
+      return { ok: false, model, elapsedSec: Math.round((Date.now() - startedAt) / 1000), message };
     }
   },
 
