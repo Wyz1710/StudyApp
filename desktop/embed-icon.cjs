@@ -1,10 +1,10 @@
 // Nhúng icon + thông tin version vào StudyApp.exe (Windows) bằng resedit
 // thuần JS — không cần Wine/rcedit. Chạy sau electron-builder --win dir:
-//   node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.4.3
+//   node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.4.4
 const fs = require("node:fs");
 const ResEdit = require("resedit");
 
-const [exePath, iconPath, version = "1.4.3"] = process.argv.slice(2);
+const [exePath, iconPath, version = "1.4.4"] = process.argv.slice(2);
 if (!exePath || !iconPath) {
   console.error("Cách dùng: node embed-icon.cjs <StudyApp.exe> <icon.ico> [version]");
   process.exit(1);

@@ -30,7 +30,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.3";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.4";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -1138,9 +1138,9 @@ function basePrompt(courseName, depth, corpus, uiLanguage = "vi") {
     : depth === "expanded" ? "Giải thích mở rộng cho hiểu sâu, vẫn ghi nguồn phần lấy từ tài liệu."
     : "Tách rõ phần từ tài liệu (kèm nguồn) và giải thích thêm.";
   const langRule = uiLanguage === "en"
-    ? "Write EVERYTHING in English (titles, explanations, questions, answers, glossary notes). Keep technical terms as in the materials. Source labels keep the file name; write page as \"p. N\"."
-    : "Viết tiếng Việt dễ hiểu, giữ thuật ngữ Anh gốc kèm dịch Việt ở lần nhắc đầu.";
-  return `Gia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. ${langRule} ${depthRule} Mỗi mục gắn nguồn đúng "tên file · trang N" từ marker [Nguồn: ...]; không bịa nguồn/nội dung; ý ngoài tài liệu phải ghi rõ là giải thích thêm. CHỈ giữ ý thi được: bỏ mở bài/kết bài, câu chuyển đoạn, lặp ý, dẫn dắt; mỗi trường càng ngắn càng tốt mà vẫn đủ ý.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===`;
+    ? "OUTPUT LANGUAGE: ENGLISH ONLY. Write EVERYTHING in English (titles, labels, explanations, questions, answers, hints, glossary notes) even though these instructions are partly in Vietnamese — the instruction language must NOT leak into the output. Do not write any Vietnamese words in the output. Keep technical terms as in the materials. Source labels keep the file name; write page as \"p. N\"."
+    : "NGÔN NGỮ ĐẦU RA: TIẾNG VIỆT. Viết tiếng Việt dễ hiểu, giữ thuật ngữ Anh gốc kèm dịch Việt ở lần nhắc đầu.";
+  return `${langRule}\nGia sư CS cho sinh viên Việt Nam, môn "${courseName}", tài liệu tiếng Anh. ${depthRule} Mỗi mục gắn nguồn đúng "tên file · trang N" từ marker [Nguồn: ...]; không bịa nguồn/nội dung; ý ngoài tài liệu phải ghi rõ là giải thích thêm. CHỈ giữ ý thi được: bỏ mở bài/kết bài, câu chuyển đoạn, lặp ý, dẫn dắt; mỗi trường càng ngắn càng tốt mà vẫn đủ ý.\n=== TÀI LIỆU ===\n${corpus}\n=== HẾT TÀI LIỆU ===\n${langRule}`;
 }
 const uiLangOf = (args) => (args?.uiLanguage === "en" ? "en" : "vi");
 
@@ -1223,7 +1223,7 @@ const GEN_LABEL = {
 /* ---- Hậu kiểm nội dung generate: cắt thừa, khử trùng, loại mục hỏng ----
    Rẻ (không gọi AI lại): chuẩn hóa text, so trùng gần đúng bằng Jaccard
    trên tập từ, giới hạn độ dài từng trường, kiểm tra tính hợp lệ. */
-const GEN_QUALITY_VERSION = "q3-quantity";
+const GEN_QUALITY_VERSION = "q4-language";
 const cleanStr = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 const normKey = (v) => cleanStr(v).toLowerCase()
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d")
@@ -1458,13 +1458,13 @@ async function generateContent(args) {
     switch (args.type) {
       case "summary": {
         const lv = SUMMARY_LEVELS[normalizeGenCount("summary", count)];
-        return `${base}\n\nNhiệm vụ: tạo MỘT bản tóm tắt độ dài ${lv.label} để ôn thi. shortMarkdown: tối đa ${lv.bullets} gạch đầu dòng ý chính theo thứ tự tài liệu, mỗi dòng 1 ý ngắn, không câu chuyển đoạn. sections: tối đa ${lv.sections} khái niệm quan trọng nhất theo cấu trúc ý chính -> chi tiết thi được; fromDoc 2-4 câu ngắn từ tài liệu, extra tối đa 2 câu (chỉ khi thật cần, ghi rõ là giải thích thêm), example 1 dòng, pitfalls 1 dòng bẫy hay gặp. Bỏ chi tiết phụ không thi được, không lặp ý giữa các section. glossary: tối đa ${lv.glossary} thuật ngữ Anh-Việt trong tài liệu, note tối đa 1 cụm ngắn.`;
+        return `${base}\n\nNhiệm vụ: tạo MỘT bản tóm tắt độ dài ${lv.label} để ôn thi. shortMarkdown: tối đa ${lv.bullets} gạch đầu dòng ý chính theo thứ tự tài liệu, mỗi dòng 1 ý ngắn, không câu chuyển đoạn. sections: tối đa ${lv.sections} khái niệm quan trọng nhất theo cấu trúc ý chính -> chi tiết thi được; fromDoc 2-4 câu ngắn từ tài liệu, extra tối đa 2 câu (chỉ khi thật cần, ghi rõ là giải thích thêm), example 1 dòng, pitfalls 1 dòng bẫy hay gặp. Bỏ chi tiết phụ không thi được, không lặp ý giữa các section. glossary: tối đa ${lv.glossary} thuật ngữ trong tài liệu (en = thuật ngữ Anh, vi = ${uiLanguage === "en" ? "nghĩa tiếng Anh ngắn" : "dịch tiếng Việt"}), note tối đa 1 cụm ngắn.`;
       }
       case "mindmap": case "conceptmap": {
         const extra = args.type === "conceptmap"
           ? "Đây là BẢN ĐỒ KHÁI NIỆM nối các tuần/chương: node cấp 1 là các tuần/chủ đề lớn, thể hiện khái niệm nào là nền của khái niệm nào qua cấu trúc cây và detail ghi rõ quan hệ."
           : "Đây là MINDMAP của phạm vi đã chọn: node gốc là chủ đề chính, tối đa 4 cấp.";
-        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tạo MỘT sơ đồ duy nhất với đúng ${count} ${args.type === "mindmap" ? "nhánh chính" : "chủ đề chính"} (node cấp 1 trực tiếp dưới node gốc), mỗi nhánh 2-5 node con, tổng tối đa ${count * 6 + 1} node, phân cấp logic chủ đề -> nhánh -> ý. Label cực ngắn (tối đa 6 từ, giữ thuật ngữ Anh), detail tối đa 1 câu tiếng Việt kèm nguồn; bỏ node lá thừa/trùng ý, mỗi ý chỉ xuất hiện 1 lần.`;
+        return `${base}\n\nNhiệm vụ: tạo ${args.type === "mindmap" ? "mindmap" : "bản đồ khái niệm"} dạng danh sách node phẳng (id duy nhất, parentId trỏ tới cha, node gốc parentId rỗng). ${extra} Tạo MỘT sơ đồ duy nhất với đúng ${count} ${args.type === "mindmap" ? "nhánh chính" : "chủ đề chính"} (node cấp 1 trực tiếp dưới node gốc), mỗi nhánh 2-5 node con, tổng tối đa ${count * 6 + 1} node, phân cấp logic chủ đề -> nhánh -> ý. Label cực ngắn (tối đa 6 từ, giữ thuật ngữ Anh), detail tối đa 1 câu ${uiLanguage === "en" ? "tiếng Anh" : "tiếng Việt"} kèm nguồn; bỏ node lá thừa/trùng ý, mỗi ý chỉ xuất hiện 1 lần.`;
       }
       case "flashcards":
         return `${base}\n\nNhiệm vụ: tạo ${count} flashcard độ khó ${diff}, phủ đều các phần tài liệu. Mỗi thẻ đúng 1 ý. Trộn definition, cloze (chỗ trống ___ đúng thuật ngữ cốt lõi), qa, output (đoán output code ngắn nếu có code). Mặt trước là câu hỏi gợi nhớ, KHÔNG lộ đáp án, không lặp nguyên câu trong tài liệu. Mặt sau 1-2 câu cốt lõi, không lặp lại câu hỏi, ví dụ chỉ khi thật cần và gói trong 1 cụm ngắn. Không thẻ trùng/gần trùng ý.`;
@@ -1486,7 +1486,10 @@ async function generateContent(args) {
     }
   };
   const promptWithPart = (corpusText, countOverride, partNote) =>
-    promptFor(corpusText, countOverride) + (partNote ? `\n${partNote}` : "");
+    promptFor(corpusText, countOverride) + (partNote ? `\n${partNote}` : "")
+    + (uiLanguage === "en"
+      ? "\nREMINDER: output language is ENGLISH ONLY — every field of the JSON must be in English, no Vietnamese words."
+      : "\nNHẮC LẠI: ngôn ngữ đầu ra là TIẾNG VIỆT (giữ thuật ngữ Anh gốc).");
   const jsonSchema = GEN_SCHEMAS[args.type];
   if (!jsonSchema) throw new Error(`Loại nội dung ${args.type} chưa hỗ trợ`);
 
@@ -1591,7 +1594,7 @@ async function generateContent(args) {
         fallbackReason: results.find((r) => r.fellBack)?.fallbackReason ?? "" };
       note = ` (tạo song song ${chunks.length} phần, phủ 100% tài liệu)`;
     } else {
-      result = await aiComplete(promptFor(), jsonSchema, [], aiOpts);
+      result = await aiComplete(promptWithPart(corpus, count, ""), jsonSchema, [], aiOpts);
       note = "";
     }
     payload = cleanPayload(args.type, result.data, count);
@@ -1605,11 +1608,11 @@ async function generateContent(args) {
     }
   }
 
-  const scopeLabel = `${label} · ${usedNames.length} file · ${providerLabel}`;
+  const scopeLabel = `${label} · ${usedNames.length} file · ${providerLabel} · ${uiLanguage.toUpperCase()}`;
   const save = (title) => {
     const row = { id: nextId("generated"), courseId: args.courseId,
       weekId: args.scope === "week" ? (args.weekId ?? null) : null,
-      type: args.type, title, payloadJson: JSON.stringify(payload), scopeLabel,
+      type: args.type, title, payloadJson: JSON.stringify(payload), scopeLabel, uiLanguage,
       createdAt: nowIso(), updatedAt: nowIso() };
     db.generated.push(row);
     return row.id;
@@ -1634,7 +1637,7 @@ async function generateContent(args) {
       for (const c of fresh) {
         db.flashcards.push({ id: nextId("flashcards"), courseId: args.courseId,
           weekId: args.scope === "week" ? (args.weekId ?? null) : null,
-          front: c.front, back: c.back, kind: c.kind ?? "qa", concept: c.concept ?? "", source: c.source ?? "",
+          front: c.front, back: c.back, kind: c.kind ?? "qa", concept: c.concept ?? "", source: c.source ?? "", uiLanguage,
           ef: 2.5, intervalDays: 0, reps: 0, lapses: 0, dueAt: nowIso(), createdAt: nowIso() });
       }
       return { id: 0, added: fresh.length,
@@ -2259,7 +2262,8 @@ const actions = {
     return { items: db.generated.filter((g) => g.courseId === args.courseId && (!args.type || g.type === args.type))
       .sort((a, b) => b.id - a.id)
       .map((g) => ({ id: g.id, weekId: g.weekId ?? null, type: g.type, title: g.title,
-        scopeLabel: g.scopeLabel, payloadJson: g.payloadJson, createdAt: g.createdAt })) };
+        scopeLabel: g.scopeLabel, payloadJson: g.payloadJson, createdAt: g.createdAt,
+        uiLanguage: g.uiLanguage ?? null })) };
   },
 
   async updateGenerated(args) {
@@ -2278,7 +2282,7 @@ const actions = {
     return { cards: db.flashcards.filter((c) => c.courseId === args.courseId)
       .sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt))
       .map((c) => ({ id: c.id, weekId: c.weekId ?? null, front: c.front, back: c.back, kind: c.kind,
-        concept: c.concept, source: c.source, ef: c.ef, intervalDays: c.intervalDays,
+        concept: c.concept, source: c.source, uiLanguage: c.uiLanguage ?? null, ef: c.ef, intervalDays: c.intervalDays,
         reps: c.reps, lapses: c.lapses, dueAt: c.dueAt })) };
   },
 

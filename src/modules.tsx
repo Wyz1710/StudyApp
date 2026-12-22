@@ -63,7 +63,7 @@ function ItemPicker({ items, selectedId, onSelect, onDelete }: {
       {items.map((it) => (
         <span key={it.id} className={`inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-sm transition ${it.id === selectedId ? "border-[#1a1917] bg-[#1a1917] font-bold text-white" : "border-[var(--border)] bg-[var(--surface)] font-medium hover:border-[#1a1917]"}`}>
           <button type="button" onClick={() => onSelect(it.id)} className={`max-w-56 truncate ${it.id === selectedId ? "text-white" : "text-[var(--text)]"}`} title={`${it.title} · ${it.scopeLabel} · ${fmtDate(it.createdAt)}`}>
-            {it.title}
+            {it.title}{it.uiLanguage ? ` [${String(it.uiLanguage).toUpperCase()}]` : ""}
           </button>
           <button type="button" aria-label={`Xóa ${it.title}`} onClick={() => setConfirmId(it.id)} className={`rounded p-0.5 ${it.id === selectedId ? "text-white/80 hover:text-white" : "text-[var(--dim)] hover:text-[var(--red)]"}`}>
             <Trash2 size={14} />
@@ -104,18 +104,19 @@ export function SummaryModule(props: ModuleProps) {
 
   const exportMd = () => {
     if (!payload || !current) return;
+    const en = uiLanguage() === "en";
     const md = [
-      `# ${payload.title}`, "", "## Tóm tắt 5 phút", payload.shortMarkdown, "",
-      "## Chi tiết theo khái niệm",
+      `# ${payload.title}`, "", en ? "## 5-minute summary" : "## Tóm tắt 5 phút", payload.shortMarkdown, "",
+      en ? "## Concepts in detail" : "## Chi tiết theo khái niệm",
       ...payload.sections.flatMap((s) => [
         `### ${s.concept} (${s.termEn} — ${s.termVi})`, "",
-        `**Từ tài liệu:** ${s.fromDoc}`, "",
-        s.extra ? `**Giải thích thêm:** ${s.extra}\n` : "",
-        s.example ? `**Ví dụ:** ${s.example}\n` : "",
-        s.pitfalls ? `**Lỗi thường gặp:** ${s.pitfalls}\n` : "",
-        `*Nguồn: ${s.source}*`, "",
+        `**${en ? "From the materials" : "Từ tài liệu"}:** ${s.fromDoc}`, "",
+        s.extra ? `**${en ? "Extra explanation" : "Giải thích thêm"}:** ${s.extra}\n` : "",
+        s.example ? `**${en ? "Example" : "Ví dụ"}:** ${s.example}\n` : "",
+        s.pitfalls ? `**${en ? "Common pitfalls" : "Lỗi thường gặp"}:** ${s.pitfalls}\n` : "",
+        `*${en ? "Source" : "Nguồn"}: ${s.source}*`, "",
       ]),
-      "## Thuật ngữ Anh – Việt",
+      en ? "## Glossary" : "## Thuật ngữ Anh – Việt",
       ...payload.glossary.map((g) => `- **${g.en}**: ${g.vi}${g.note ? ` — ${g.note}` : ""}`),
     ].join("\n");
     download(`${payload.title || "tom-tat"}.md`, md, "text/markdown;charset=utf-8");
@@ -489,7 +490,10 @@ export function FlashcardsModule(props: ModuleProps) {
 
   const exportCsv = () => {
     const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
-    const csv = ["front,back,concept,source", ...cards.map((c) => [esc(c.front), esc(c.back), esc(c.concept), esc(c.source)].join(","))].join("\n");
+    const lang = uiLanguage();
+    const tagged = cards.filter((c) => c.uiLanguage === lang);
+    const exportCards = tagged.length ? tagged : cards;
+    const csv = ["front,back,concept,source", ...exportCards.map((c) => [esc(c.front), esc(c.back), esc(c.concept), esc(c.source)].join(","))].join("\n");
     download(`flashcards-${props.course.name}.csv`, `﻿${csv}`, "text/csv;charset=utf-8");
   };
 

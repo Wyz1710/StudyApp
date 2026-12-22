@@ -380,6 +380,7 @@ export function GenerateBar({
           Tạo lại từ đầu
         </label>
       </div>
+      <p className="mt-2 text-[13px] text-[var(--dim)]">Nội dung mới tạo theo ngôn ngữ VI/EN đang chọn; nội dung cũ giữ nguyên ngôn ngữ lúc tạo — bấm tạo lại để đổi.</p>
       {pending && <p className="mt-2 font-mono text-sm text-[var(--accent)]">Đang đọc tài liệu bằng {aiLabel}, chờ khoảng 10–60 giây…</p>}
     </div>
   );

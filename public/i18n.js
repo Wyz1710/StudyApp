@@ -29,6 +29,7 @@
     ["Tạo flashcard từ tài liệu","Create flashcards from materials"],["Tạo quiz từ tài liệu","Create quiz from materials"],
     ["Tạo bài tập từ tài liệu","Create exercises from materials"],["Tạo đề luyện thi từ tài liệu","Create exam from materials"],
     ["Tạo cheat sheet từ tài liệu","Create cheat sheet from materials"],["Đang tạo…","Creating…"],
+    ["Nội dung mới tạo theo ngôn ngữ VI/EN đang chọn; nội dung cũ giữ nguyên ngôn ngữ lúc tạo — bấm tạo lại để đổi.","New content is generated in the selected VI/EN language; existing content keeps its original language — regenerate to change it."],
     ["Đang đọc tài liệu bằng","Reading materials with"],["chờ khoảng 10–60 giây…","please wait about 10–60 seconds…"],
     // trang chủ / môn
     ["Chưa có môn nào","No subjects yet"],
