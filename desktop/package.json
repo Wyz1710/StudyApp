@@ -25,6 +25,7 @@
     ],
     "files": [
       "main.cjs",
+      "update-launch.cjs",
       "assets/icon.png",
       "package.json"
     ],
@@ -67,6 +68,6 @@
     "dist:win:portable": "electron-builder --win portable --x64",
     "dist:win": "electron-builder --win dir portable --x64"
   },
-  "version": "1.4.0",
+  "version": "1.4.1",
   "productName": "StudyApp"
 }

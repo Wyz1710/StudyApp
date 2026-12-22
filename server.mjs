@@ -4,7 +4,7 @@
 // Ollama chạy local. AI tích hợp của nền tảng Muse không chạy ngoài Muse.
 // Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, createWriteStream } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { readFile } from "node:fs/promises";
@@ -30,7 +30,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.0";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.1";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -1259,9 +1259,83 @@ function isAllowedAssetUrl(url) {
 
 let updateCache = null;
 let updateJob = { state: "idle", percent: 0, message: "", version: "", filePath: "" };
+
+// Dấu vết lần cập nhật (update-pending.json) + nhật ký (update.log) nằm ở
+// userData (cha của thư mục data) để main process, installer và server cùng
+// đọc/ghi được. Lần mở app sau cập nhật, pending được đối chiếu với version
+// thực tế: vẫn bản cũ thì giao diện báo "Cập nhật chưa thành công" kèm nút
+// chạy lại bộ cài đã tải (file được giữ, không xóa).
+const UPDATE_PENDING_PATH = join(DATA_DIR, "..", "update-pending.json");
+const UPDATE_FLAG_PATH = join(DATA_DIR, "..", "update-install.json");
+const UPDATE_LOG_PATH = join(DATA_DIR, "..", "update.log");
+const UPDATES_DIR = join(DATA_DIR, "..", "updates");
+
+function appendUpdateLog(message) {
+  if (!IS_DESKTOP) return;
+  try {
+    mkdirSync(join(DATA_DIR, ".."), { recursive: true });
+    appendFileSync(UPDATE_LOG_PATH,
+      `${new Date().toISOString()} [server] ${message}\n`, "utf8");
+  } catch { /* log hỏng không được làm hỏng cập nhật */ }
+}
+
+function readPendingUpdate() {
+  if (!IS_DESKTOP) return null;
+  try {
+    const data = JSON.parse(readFileSync(UPDATE_PENDING_PATH, "utf8"));
+    return data && typeof data === "object" && parseSemver(data.targetVersion)
+      ? data : null;
+  } catch { return null; }
+}
+
+function writePendingUpdate(pending) {
+  const tmp = `${UPDATE_PENDING_PATH}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(pending, null, 2));
+  renameSync(tmp, UPDATE_PENDING_PATH);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e?.code === "EPERM"; }
+}
+
+// Trạng thái lần cập nhật gần nhất cho giao diện. null = không có gì để báo.
+function pendingUpdateView() {
+  const pending = readPendingUpdate();
+  if (!pending) return null;
+  if (compareSemver(APP_VERSION, pending.targetVersion) >= 0) return null;
+  const now = Date.now();
+  const launchedAt = Date.parse(pending.launchedAt ?? "");
+  const requestedAt = Date.parse(pending.requestedAt ?? "");
+  const sinceLaunch = Number.isFinite(launchedAt) ? now - launchedAt : null;
+  const sinceRequest = Number.isFinite(requestedAt) ? now - requestedAt : null;
+  const inProgress = pending.state !== "spawn-failed" && pending.state !== "failed"
+    && ((sinceLaunch !== null && sinceLaunch < 30 * 60_000 && pidAlive(pending.installerPid))
+      || (sinceLaunch !== null && sinceLaunch < 15_000)
+      || (sinceLaunch === null && sinceRequest !== null && sinceRequest < 15_000));
+  const exeExists = Boolean(pending.exePath) && existsSync(pending.exePath);
+  return {
+    state: inProgress ? "in-progress" : "failed",
+    targetVersion: pending.targetVersion,
+    currentVersion: APP_VERSION,
+    kind: pending.kind ?? "",
+    mode: pending.mode ?? "",
+    attempts: pending.attempts ?? 1,
+    exeExists,
+    requestedAt: pending.requestedAt ?? "",
+    message: inProgress
+      ? `Đang cài StudyApp v${pending.targetVersion}…`
+      : `Cập nhật chưa thành công: app vẫn đang ở v${APP_VERSION} (đích v${pending.targetVersion}). `
+        + (exeExists
+          ? "Bộ cài đã tải vẫn còn trên máy — bấm Chạy lại bộ cài để thử lại, dữ liệu học giữ nguyên."
+          : "Hãy tải bản mới thủ công từ trang Releases rồi cài đè, dữ liệu học giữ nguyên."),
+  };
+}
+
 function publicUpdateState() {
   const { filePath, ...rest } = updateJob;
-  return rest;
+  return { ...rest, pendingUpdate: pendingUpdateView() };
 }
 
 async function checkForUpdate() {
@@ -1314,57 +1388,91 @@ async function checkForUpdate() {
 }
 
 async function startUpdateDownload(info) {
-  const dir = join(DATA_DIR, "..", "updates");
+  const dir = UPDATES_DIR;
   mkdirSync(dir, { recursive: true });
   const fileName = String(info.asset.name).replace(/[^\w.\- ]/g, "_")
     || `StudyApp-v${info.latestVersion}-win-portable.exe`;
   const partPath = join(dir, `${fileName}.part`);
   const finalPath = join(dir, fileName);
+  const kind = info.asset.kind === "setup" ? "setup" : "portable";
+  const mode = kind === "setup"
+    ? (INSTALL_KIND === "installed" ? "upgrade" : "install") : "";
   updateJob = { state: "downloading", percent: 0, version: info.latestVersion, filePath: "",
     message: `Đang tải StudyApp v${info.latestVersion}…` };
   try {
-    const res = await fetch(info.asset.url, { redirect: "follow",
-      headers: { "User-Agent": `StudyApp/${APP_VERSION}` }, signal: AbortSignal.timeout(600_000) });
-    if (!res.ok || !res.body) throw new Error(`GitHub trả lỗi HTTP ${res.status} khi tải file cập nhật.`);
-    const total = info.asset.size || Number(res.headers.get("content-length")) || 0;
-    const hash = createHash("sha256");
-    let received = 0;
-    const out = createWriteStream(partPath);
+    // Đã tải sẵn từ lần thử trước và khớp size + sha256 thì dùng lại luôn,
+    // không bắt tải lại 80MB (vd lần cập nhật trước thất bại lúc cài).
+    const digest = String(info.asset.digest ?? "").replace(/^sha256:/i, "").toLowerCase();
+    let reused = false;
     try {
-      for await (const chunk of res.body) {
-        received += chunk.length;
-        hash.update(chunk);
-        if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
-        updateJob.percent = total ? Math.min(99, Math.floor((received / total) * 100)) : 0;
+      const st = statSync(finalPath);
+      if (st.isFile() && st.size > 0
+        && (!info.asset.size || st.size === info.asset.size)) {
+        if (!digest) reused = true;
+        else {
+          const existing = createHash("sha256")
+            .update(readFileSync(finalPath)).digest("hex");
+          reused = existing === digest;
+        }
       }
-    } finally {
-      await new Promise((r) => out.end(r));
+    } catch { /* chưa có file */ }
+    if (reused) {
+      updateJob.percent = 100;
+      appendUpdateLog(`dùng lại file cập nhật đã tải sẵn: ${finalPath}`);
+    } else {
+      const res = await fetch(info.asset.url, { redirect: "follow",
+        headers: { "User-Agent": `StudyApp/${APP_VERSION}` }, signal: AbortSignal.timeout(600_000) });
+      if (!res.ok || !res.body) throw new Error(`GitHub trả lỗi HTTP ${res.status} khi tải file cập nhật.`);
+      const total = info.asset.size || Number(res.headers.get("content-length")) || 0;
+      const hash = createHash("sha256");
+      let received = 0;
+      const out = createWriteStream(partPath);
+      try {
+        for await (const chunk of res.body) {
+          received += chunk.length;
+          hash.update(chunk);
+          if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+          updateJob.percent = total ? Math.min(99, Math.floor((received / total) * 100)) : 0;
+        }
+      } finally {
+        await new Promise((r) => out.end(r));
+      }
+      if (total && received !== total) {
+        throw new Error(`File tải về bị thiếu (${received}/${total} byte). Kiểm tra mạng rồi tải lại.`);
+      }
+      if (digest && hash.digest("hex") !== digest) {
+        try { unlinkSync(partPath); } catch { /* ignore */ }
+        throw new Error("File cập nhật không khớp mã kiểm tra sha256 của GitHub nên đã bị hủy để an toàn. Hãy tải lại; nếu vẫn lỗi, tải thủ công từ trang Releases.");
+      }
+      renameSync(partPath, finalPath);
+      appendUpdateLog(`đã tải xong ${finalPath} (${received} byte, sha256 đã kiểm tra).`);
     }
-    if (total && received !== total) {
-      throw new Error(`File tải về bị thiếu (${received}/${total} byte). Kiểm tra mạng rồi tải lại.`);
-    }
-    const digest = info.asset.digest.replace(/^sha256:/i, "").toLowerCase();
-    if (digest && hash.digest("hex") !== digest) {
-      try { unlinkSync(partPath); } catch { /* ignore */ }
-      throw new Error("File cập nhật không khớp mã kiểm tra sha256 của GitHub nên đã bị hủy để an toàn. Hãy tải lại; nếu vẫn lỗi, tải thủ công từ trang Releases.");
-    }
-    renameSync(partPath, finalPath);
-    // Báo cho tiến trình Electron (main) chạy bản mới rồi đóng bản cũ.
+    // Ghi dấu vết pending TRƯỚC yêu cầu chạy, để dù main process có trục
+    // trặc thì lần mở sau vẫn biết đã có một lần cập nhật chưa hoàn tất.
     // kind=setup: main chạy installer (im lặng /S nếu đang là bản đã cài,
     // mở giao diện cài đặt nếu chuyển từ portable). kind=portable: mở
-    // thẳng file portable mới như trước.
-    const kind = info.asset.kind === "setup" ? "setup" : "portable";
-    const mode = kind === "setup"
-      ? (INSTALL_KIND === "installed" ? "upgrade" : "install") : "";
-    writeFileSync(join(DATA_DIR, "..", "update-install.json"),
+    // thẳng file portable mới. Main chỉ đóng app sau khi xác nhận tiến
+    // trình cài đặt đã khởi động thật.
+    const prev = readPendingUpdate();
+    const attempt = prev && prev.targetVersion === info.latestVersion
+      ? (prev.attempts ?? 1) + 1 : 1;
+    const requestedAt = nowIso();
+    writePendingUpdate({
+      targetVersion: info.latestVersion, fromVersion: APP_VERSION,
+      exePath: finalPath, kind, mode, attempts: attempt,
+      state: "requested", requestedAt, launchedAt: null, installerPid: null,
+    });
+    writeFileSync(UPDATE_FLAG_PATH,
       JSON.stringify({ exePath: finalPath, version: info.latestVersion,
-        kind, mode, requestedAt: nowIso() }, null, 2));
+        kind, mode, attempt, requestedAt }, null, 2));
+    appendUpdateLog(`yêu cầu cài v${info.latestVersion} (${kind}/${mode || "-"}, attempt ${attempt}) từ v${APP_VERSION}.`);
     updateJob = { state: "ready", percent: 100, version: info.latestVersion, filePath: finalPath,
       message: kind === "setup" && mode === "install"
-        ? `Đã tải xong bộ cài StudyApp v${info.latestVersion}. App sẽ đóng và mở trình cài đặt — cài xong app sẽ có trong Start Menu và Control Panel, dữ liệu học giữ nguyên.`
-        : `Đã tải xong StudyApp v${info.latestVersion}. App sẽ cập nhật và mở bản mới — dữ liệu của bạn giữ nguyên.` };
+        ? `Đã tải xong bộ cài StudyApp v${info.latestVersion}. App sẽ mở trình cài đặt rồi đóng — cài xong app sẽ có trong Start Menu và Control Panel, dữ liệu học giữ nguyên.`
+        : `Đã tải xong StudyApp v${info.latestVersion}. App sẽ mở bộ cài rồi đóng để cập nhật và tự mở bản mới — dữ liệu của bạn giữ nguyên.` };
   } catch (e) {
     try { unlinkSync(partPath); } catch { /* ignore */ }
+    appendUpdateLog(`tải cập nhật v${info.latestVersion} thất bại: ${e?.message ?? e}`);
     updateJob = { state: "error", percent: 0, version: info.latestVersion, filePath: "",
       message: `Cập nhật thất bại: ${e?.message ?? e} App hiện tại không bị ảnh hưởng, bạn có thể thử lại.` };
     throw e;
@@ -1896,7 +2004,8 @@ const actions = {
   async getAppInfo() {
     return { version: APP_VERSION, desktop: IS_DESKTOP, portable: Boolean(PORTABLE_EXE),
       installKind: INSTALL_KIND, canSelfUpdate: CAN_SELF_UPDATE,
-      releasesPage: RELEASES_PAGE, updateState: publicUpdateState() };
+      releasesPage: RELEASES_PAGE, updateState: publicUpdateState(),
+      pendingUpdate: pendingUpdateView() };
   },
 
   async checkUpdate() {
@@ -1921,6 +2030,34 @@ const actions = {
   },
 
   async getUpdateStatus() { return publicUpdateState(); },
+
+  // Chạy lại bộ cài đã tải từ lần cập nhật thất bại (không tải lại).
+  async retryUpdateInstall() {
+    const pending = readPendingUpdate();
+    const view = pendingUpdateView();
+    if (!pending || !view || view.state !== "failed") {
+      return { started: false, message: "Không có lần cập nhật thất bại nào để chạy lại." };
+    }
+    if (!view.exeExists) {
+      return { started: false, manual: true, releasesPage: RELEASES_PAGE,
+        message: "Bộ cài đã tải không còn trên máy. Hãy tải bản mới thủ công từ trang Releases rồi cài đè — dữ liệu học giữ nguyên." };
+    }
+    const attempt = (pending.attempts ?? 1) + 1;
+    const requestedAt = nowIso();
+    writePendingUpdate({
+      ...pending, attempts: attempt, state: "requested",
+      requestedAt, launchedAt: null, installerPid: null,
+    });
+    writeFileSync(UPDATE_FLAG_PATH, JSON.stringify({
+      exePath: pending.exePath, version: pending.targetVersion,
+      kind: pending.kind, mode: pending.mode, attempt, requestedAt,
+    }, null, 2));
+    appendUpdateLog(`người dùng bấm chạy lại bộ cài v${pending.targetVersion} (attempt ${attempt}): ${pending.exePath}`);
+    updateJob = { state: "ready", percent: 100, version: pending.targetVersion,
+      filePath: pending.exePath,
+      message: `Đang mở lại bộ cài StudyApp v${pending.targetVersion}… App sẽ đóng khi bộ cài đã khởi động và tự mở bản mới sau khi cài xong.` };
+    return { started: true, message: updateJob.message };
+  },
 
   async exportAll() {
     const strip = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "blobKey")));

@@ -9,6 +9,10 @@ const { spawn } = require("node:child_process");
 const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  appendUpdateLog, readJsonSafe, writeJsonAtomic, validateUpdateRequest,
+  buildLaunchArgs, pidAlive, decidePendingOutcome, spawnDetachedVerified,
+} = require("./update-launch.cjs");
 
 const APP_NAME = "StudyApp";
 let mainWindow = null;
@@ -16,21 +20,38 @@ let serverProcess = null;
 let serverUrl = null;
 let quitting = false;
 
-// Một bản app duy nhất: mở lần 2 thì đưa cửa sổ cũ lên trước.
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+// Bản portable mới được bản cũ mở khi cập nhật: chờ bản cũ thoát hẳn rồi
+// mới xin single-instance lock, nếu không bản mới bị coi là "mở lần 2" và
+// tự thoát (bản cũ nhận second-instance rồi cũng đóng -> không còn app nào).
+const waitForPid = Number(process.env.STUDYAPP_UPDATE_WAIT_PID) || 0;
+delete process.env.STUDYAPP_UPDATE_WAIT_PID;
+
+async function bootstrap() {
+  if (waitForPid && waitForPid !== process.pid) {
+    const deadline = Date.now() + 60_000;
+    while (pidAlive(waitForPid) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  // Một bản app duy nhất: mở lần 2 thì đưa cửa sổ cũ lên trước.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
   app.on("second-instance", () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
   });
-  app.whenReady().then(start).catch((err) => {
-    dialog.showErrorBox(APP_NAME, `Không khởi động được app:\n${err?.message || err}`);
-    app.quit();
-  });
+  await app.whenReady();
+  await start();
 }
+
+bootstrap().catch((err) => {
+  dialog.showErrorBox(APP_NAME, `Không khởi động được app:\n${err?.message || err}`);
+  app.quit();
+});
 
 // Phân biệt bản cài đặt (installer ghi installed.json cạnh StudyApp.exe)
 // với bản portable (electron-builder đặt PORTABLE_EXECUTABLE_FILE) và
@@ -165,63 +186,161 @@ function saveWindowState() {
   } catch { /* không lưu được cũng không sao */ }
 }
 
-// Tự cập nhật: server tải bản portable mới vào userData/updates rồi ghi
-// update-install.json. Main kiểm tra đường dẫn, hẹn chạy bản mới sau khi
-// bản cũ đóng hẳn (tránh single-instance lock chặn bản mới), rồi thoát.
-let updateWatcher = null;
-function watchForUpdateInstall() {
-  const flagPath = path.join(app.getPath("userData"), "update-install.json");
-  const updatesDir = path.join(app.getPath("userData"), "updates");
-  const check = () => {
-    let info;
+// Tự cập nhật: server tải bản mới vào userData/updates, ghi
+// update-pending.json (dấu vết lần cập nhật) + update-install.json (yêu cầu
+// chạy). Main spawn TRỰC TIẾP file installer/bản portable mới, xác nhận
+// tiến trình đã khởi động thật rồi mới đóng bản cũ. Mọi bước ghi vào
+// userData/update.log. Lần mở sau, pending được đối chiếu với version thực
+// tế: lên bản mới thì dọn dấu vết, vẫn bản cũ thì giữ lại để giao diện báo
+// "Cập nhật chưa thành công" + nút chạy lại bộ cài đã tải.
+function updatePaths() {
+  const userData = app.getPath("userData");
+  return {
+    userData,
+    flagPath: path.join(userData, "update-install.json"),
+    pendingPath: path.join(userData, "update-pending.json"),
+    logPath: path.join(userData, "update.log"),
+    updatesDir: path.join(userData, "updates"),
+  };
+}
+
+function updateLog(message) {
+  appendUpdateLog(updatePaths().logPath, "main", message);
+}
+
+// Đối chiếu lần cập nhật trước với version đang chạy. Gọi 1 lần lúc khởi
+// động, trước khi server lên (server đọc pending để hiện banner thất bại).
+function reconcilePendingUpdate() {
+  const { pendingPath } = updatePaths();
+  const pending = readJsonSafe(pendingPath);
+  if (!pending) return;
+  const outcome = decidePendingOutcome(pending, app.getVersion());
+  if (!outcome) return;
+  if (outcome.state === "succeeded") {
+    updateLog(`cập nhật thành công: đang chạy v${app.getVersion()} `
+      + `(đích v${pending.targetVersion}, lần thử ${pending.attempts ?? 1}).`);
+    try { fs.unlinkSync(pendingPath); } catch { /* ignore */ }
+    // Bộ cài đã dùng xong thì xóa cho nhẹ máy; file portable là chính app
+    // đang chạy nên tuyệt đối không xóa.
+    if (pending.kind === "setup" && pending.exePath) {
+      try { fs.unlinkSync(pending.exePath); } catch { /* ignore */ }
+    }
+  } else if (outcome.state === "failed" && pending.state !== "failed") {
+    updateLog(`cập nhật CHƯA thành công: vẫn đang chạy v${app.getVersion()}, `
+      + `đích v${pending.targetVersion} (${outcome.reason}). `
+      + `Giữ bộ cài tại ${pending.exePath} để chạy lại.`);
     try {
-      info = JSON.parse(fs.readFileSync(flagPath, "utf8"));
-    } catch { return; }
-    const exePath = String(info?.exePath ?? "");
-    const resolved = path.resolve(exePath);
-    if (!resolved.startsWith(path.resolve(updatesDir) + path.sep)
-      || !/\.exe$/i.test(resolved) || !fs.existsSync(resolved)) {
+      writeJsonAtomic(pendingPath, {
+        ...pending, state: "failed", failedAt: new Date().toISOString(),
+        failReason: outcome.reason,
+      });
+    } catch { /* ignore */ }
+  } else if (outcome.state === "in-progress") {
+    updateLog(`lần cập nhật lên v${pending.targetVersion} có vẻ đang cài dở `
+      + `(installer pid ${pending.installerPid ?? "?"}), chưa kết luận.`);
+  }
+}
+
+let updateWatcher = null;
+let launchingUpdate = false;
+function watchForUpdateInstall() {
+  const { userData, flagPath, pendingPath, updatesDir } = updatePaths();
+  const check = () => {
+    if (launchingUpdate || quitting) return;
+    const raw = readJsonSafe(flagPath);
+    if (!raw) return;
+    const info = validateUpdateRequest(raw, updatesDir);
+    if (!info) {
+      updateLog(`bỏ qua yêu cầu cập nhật không hợp lệ: ${JSON.stringify(raw).slice(0, 300)}`);
       try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
       return;
     }
-    try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
-    launchUpdatedApp(resolved, String(info?.kind ?? "portable"), String(info?.mode ?? ""));
+    // Yêu cầu cũ đã xử lý và thất bại thì không tự chạy lại vòng lặp khi mở
+    // app; người dùng bấm "Chạy lại bộ cài" mới tạo attempt mới.
+    const pending = readJsonSafe(pendingPath);
+    if (pending && ["failed", "spawn-failed"].includes(pending.state)
+      && info.attempt <= (pending.attempts ?? 1)
+      && pending.targetVersion === info.version) {
+      updateLog(`bỏ qua yêu cầu cập nhật cũ (attempt ${info.attempt}) đã thất bại trước đó.`);
+      try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
+      return;
+    }
+    void launchUpdatedApp(info);
   };
   check(); // còn sót từ lần trước (vd app bị đóng giữa chừng)
   try {
-    updateWatcher = fs.watch(app.getPath("userData"), (_event, name) => {
+    updateWatcher = fs.watch(userData, (_event, name) => {
       if (name === "update-install.json") setTimeout(check, 300);
     });
   } catch { /* không watch được thì lần mở sau vẫn xử lý ở check() đầu */ }
 }
 
-function launchUpdatedApp(exePath, kind = "portable", mode = "") {
-  const { spawn: spawnChild } = require("node:child_process");
-  // kind=setup + mode=upgrade (đã cài đặt): chạy installer im lặng /S để
-  // nâng cấp tại chỗ. kind=setup + mode=install (từ portable): mở giao
-  // diện installer để người dùng chọn thư mục/shortcut như cài mới.
-  const silent = kind === "setup" && mode === "upgrade";
+async function launchUpdatedApp(info) {
+  if (launchingUpdate) return;
+  launchingUpdate = true;
+  const { flagPath, pendingPath } = updatePaths();
+  const silent = info.kind === "setup" && info.mode === "upgrade";
+  const pending = {
+    targetVersion: info.version,
+    fromVersion: app.getVersion(),
+    exePath: info.exePath,
+    kind: info.kind,
+    mode: info.mode,
+    attempts: info.attempt,
+    state: "launching",
+    requestedAt: info.requestedAt || new Date().toISOString(),
+    launchedAt: null,
+    installerPid: null,
+  };
+  try { writeJsonAtomic(pendingPath, pending); } catch { /* vẫn thử chạy */ }
+  updateLog(`yêu cầu cập nhật v${info.fromVersion ?? app.getVersion()} -> `
+    + `v${info.version || "?"} (${info.kind}/${info.mode || "-"}, attempt ${info.attempt}): ${info.exePath}`);
   try {
-    if (process.platform === "win32") {
-      // Chờ 2 giây cho bản cũ thoát + nhả single-instance lock rồi mở bản mới.
-      spawnChild("cmd.exe", ["/c",
-        `timeout /t 2 /nobreak >nul & start "" "${exePath}"${silent ? " /S" : ""}`],
-        { detached: true, stdio: "ignore", windowsHide: true }).unref();
-    } else {
-      spawnChild("/bin/sh", ["-c", `sleep 2; exec "${exePath}"${silent ? " /S" : ""}`],
-        { detached: true, stdio: "ignore" }).unref();
-    }
+    const { pid } = await spawnDetachedVerified(info.exePath,
+      buildLaunchArgs(info.kind, info.mode), {
+        windowsHide: silent,
+        env: {
+          ...process.env,
+          // Bản portable mới chờ bản cũ thoát rồi mới xin single-instance lock.
+          ...(info.kind === "portable"
+            ? { STUDYAPP_UPDATE_WAIT_PID: String(process.pid) } : {}),
+        },
+      });
+    // Installer/bản mới đã khởi động thật: ghi dấu vết, xóa yêu cầu, đóng
+    // bản cũ để nhả file + lock cho quá trình cài đặt.
+    try {
+      writeJsonAtomic(pendingPath, {
+        ...pending, state: "launched",
+        launchedAt: new Date().toISOString(), installerPid: pid,
+      });
+    } catch { /* ignore */ }
+    try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
+    updateLog(`đã khởi động ${silent ? "installer im lặng" : "bản mới"} (pid ${pid ?? "?"}), đóng bản cũ v${app.getVersion()}.`);
+    quitting = true;
+    app.quit();
   } catch (err) {
+    // Không khởi động được: GIỮ app mở, giữ bộ cài + pending để giao diện
+    // hiện "Cập nhật chưa thành công" và nút chạy lại.
+    const message = err?.message || String(err);
+    try {
+      writeJsonAtomic(pendingPath, {
+        ...pending, state: "spawn-failed",
+        failedAt: new Date().toISOString(), failReason: message,
+      });
+    } catch { /* ignore */ }
+    try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
+    updateLog(`KHÔNG khởi động được bộ cài: ${message}. App vẫn mở, bộ cài giữ tại ${info.exePath}.`);
+    launchingUpdate = false;
     dialog.showErrorBox(APP_NAME,
-      `Đã tải bản mới tại:\n${exePath}\nnhưng không tự mở được (${err?.message || err}). Hãy đóng app và chạy file đó thủ công.`);
-    return;
+      `Cập nhật chưa thành công: không mở được bộ cài bản mới (${message}).\n\n`
+      + `App vẫn đang chạy bản cũ v${app.getVersion()} và dữ liệu không bị ảnh hưởng. `
+      + `Hãy bấm "Chạy lại bộ cài" trong app, hoặc đóng app rồi chạy file này thủ công:\n${info.exePath}`);
   }
-  quitting = true;
-  app.quit();
 }
 
 async function start() {
   Menu.setApplicationMenu(null); // menu tối thiểu: không menu, giao diện app tự chứa
+  reconcilePendingUpdate();
   watchForUpdateInstall();
   const url = await startServer();
   const state = loadWindowState();

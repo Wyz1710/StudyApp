@@ -9,13 +9,13 @@ không cần cài Node.js.
 
 Tải ở mục Releases của repo:
 
-- `StudyApp-Setup-v1.4.0.exe` — **bản cài đặt khuyên dùng**: cài per-user
+- `StudyApp-Setup-v1.4.1.exe` — **bản cài đặt khuyên dùng**: cài per-user
   vào `%LOCALAPPDATA%\Programs\StudyApp` (không cần admin), shortcut Start
   Menu (Windows Search tìm thấy "StudyApp") + Desktop tùy chọn, hiện trong
   Control Panel / Settings > Apps, gỡ cài đặt mặc định giữ dữ liệu học.
-- `StudyApp-v1.4.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài
+- `StudyApp-v1.4.1-win-portable.exe` — app 1 file, bấm chạy luôn, không cài
   (không có trong Start Menu/Control Panel).
-- `StudyApp-v1.4.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
+- `StudyApp-v1.4.1-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
 
 App chưa ký số: SmartScreen cảnh báo lần đầu thì **More info → Run anyway**.
 Dữ liệu lưu tại `%APPDATA%\StudyApp\data` (môn, tài liệu, flashcard, cài đặt
@@ -37,12 +37,12 @@ npm start                  # mở app (server lấy từ thư mục cha)
 ```bash
 cd desktop
 npm run dist:win           # win-unpacked (dir) + portable, x64 -> desktop/dist/
-node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.4.0
+node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.4.1
 # Installer NSIS (makensis chạy được trên Linux, không cần Wine):
-makensis -DVERSION=1.4.0 -DAPP_DIR=dist/win-unpacked \
-  -DOUT_FILE=../../StudyApp-Setup-v1.4.0.exe \
+makensis -DVERSION=1.4.1 -DAPP_DIR=dist/win-unpacked \
+  -DOUT_FILE=../../StudyApp-Setup-v1.4.1.exe \
   -DESTIMATED_SIZE_KB=$(du -sk dist/win-unpacked | cut -f1) installer.nsi
-# Bản zip thư mục: nén dist/win-unpacked thành StudyApp-v1.4.0-win-x64.zip
+# Bản zip thư mục: nén dist/win-unpacked thành StudyApp-v1.4.1-win-x64.zip
 ```
 
 - `server.mjs`, `public/` và `node_modules/{fflate,unpdf}` được đưa vào
@@ -62,11 +62,20 @@ makensis -DVERSION=1.4.0 -DAPP_DIR=dist/win-unpacked \
 - Đóng app tắt server nội bộ sạch; link ngoài mở bằng trình duyệt hệ thống.
 - Tự cập nhật: server kiểm tra GitHub Releases (repo Wyz1710/StudyApp) khi
   mở app + nút kiểm tra thủ công trong giao diện; ưu tiên asset
-  `StudyApp-Setup-v*.exe`, tải vào `userData/updates/`, verify sha256 theo
-  digest GitHub API, ghi `userData/update-install.json` kèm kind/mode;
-  main process hẹn chạy sau 2 giây rồi đóng bản cũ. Bản đã cài đặt
-  (installer ghi `installed.json` cạnh exe) chạy Setup im lặng `/S` nâng
-  cấp tại chỗ rồi mở lại app; bản portable mở giao diện Setup để chuyển
-  thành bản cài đặt. Bản zip thư mục/dev chỉ hướng dẫn tải thủ công.
+  `StudyApp-Setup-v*.exe`, tải vào `userData/updates/` (đã tải sẵn mà khớp
+  sha256 thì dùng lại), verify sha256 theo digest GitHub API, ghi
+  `userData/update-pending.json` (dấu vết) + `update-install.json` (yêu
+  cầu chạy) kèm kind/mode/attempt. Main process spawn TRỰC TIẾP bộ cài
+  (không qua cmd.exe), xác nhận tiến trình đã khởi động thật rồi mới đóng
+  bản cũ; không khởi động được thì giữ app mở và báo lỗi. Mọi bước ghi
+  `userData/update.log` (server, main, installer cùng ghi). Lần mở sau,
+  pending được đối chiếu version thực tế: vẫn bản cũ thì giao diện hiện
+  "Cập nhật chưa thành công" + nút "Chạy lại bộ cài" (giữ file đã tải) +
+  link tải thủ công. Bản đã cài đặt (installer ghi `installed.json` cạnh
+  exe) chạy Setup im lặng `/S` nâng cấp tại chỗ rồi mở lại app; installer
+  chờ app thoát hẳn trước khi ghi đè. Bản portable mở giao diện Setup để
+  chuyển thành bản cài đặt; portable -> portable thì bản mới chờ bản cũ
+  thoát rồi mới xin single-instance lock. Bản zip thư mục/dev chỉ hướng
+  dẫn tải thủ công.
   Không tự cài ngầm.
 - Server chỉ nghe `127.0.0.1`, cổng trống ngẫu nhiên mỗi lần mở.

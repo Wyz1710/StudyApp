@@ -6,15 +6,15 @@
 ; bằng giao diện; gỡ im lặng /S luôn giữ).
 ;
 ; Build (trên Linux cũng được, chỉ cần makensis):
-;   makensis -DVERSION=1.4.0 -DAPP_DIR=<win-unpacked> \
-;     -DOUT_FILE=StudyApp-Setup-v1.4.0.exe -DESTIMATED_SIZE_KB=<kb> installer.nsi
+;   makensis -DVERSION=1.4.1 -DAPP_DIR=<win-unpacked> \
+;     -DOUT_FILE=StudyApp-Setup-v1.4.1.exe -DESTIMATED_SIZE_KB=<kb> installer.nsi
 
 Unicode True
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.4.0"
+  !define VERSION "1.4.1"
 !endif
 !ifndef APP_DIR
   !define APP_DIR "dist\win-unpacked"
@@ -66,24 +66,69 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 
 !insertmacro MUI_LANGUAGE "English"
 
-; Nếu StudyApp đang chạy: giao diện thì nhắc đóng (Thử lại/Hủy),
-; im lặng (nâng cấp tự động) thì đóng app để ghi đè file được.
+; Nhật ký cập nhật dùng chung với app: %APPDATA%\StudyApp\update.log
+; (main process và server cũng ghi vào đây, để truy vết khi cập nhật lỗi).
+Function LogUpdate
+  Pop $9
+  CreateDirectory "$APPDATA\StudyApp"
+  ClearErrors
+  FileOpen $8 "$APPDATA\StudyApp\update.log" a
+  IfErrors log_done
+  FileSeek $8 0 END
+  FileWrite $8 "[installer v${VERSION}] $9$\r$\n"
+  FileClose $8
+  log_done:
+FunctionEnd
+
+; Chờ StudyApp thoát HẲN trước khi ghi đè file (bản cũ chỉ taskkill rồi
+; Sleep 800ms: tiến trình con/server còn giữ file thì ghi đè hỏng im lặng).
+; Im lặng (nâng cấp tự động): đóng app rồi chờ tối đa ~30 giây.
+; Giao diện: chờ ~6 giây (app tự đóng khi cập nhật từ portable) rồi mới
+; nhắc người dùng đóng app (Retry/Hủy).
 Function CheckAppRunning
-  retry:
+  StrCpy $R0 0
+  StrCpy $R1 0
+  ${If} ${Silent}
+    StrCpy $R2 60
+  ${Else}
+    StrCpy $R2 12
+  ${EndIf}
+  wait_loop:
   nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq StudyApp.exe" /NH | find /I "StudyApp.exe"'
   Pop $0
   Pop $1
-  ${If} $0 == 0
+  ${If} $0 != 0
+    Push "StudyApp không còn chạy, bắt đầu cài vào $INSTDIR."
+    Call LogUpdate
+    Return
+  ${EndIf}
+  ${If} ${Silent}
+  ${AndIf} $R1 == 0
+    Push "Chế độ im lặng: đóng StudyApp đang chạy để nâng cấp."
+    Call LogUpdate
+    nsExec::ExecToLog 'taskkill /IM StudyApp.exe /F'
+    StrCpy $R1 1
+  ${EndIf}
+  ${If} $R0 >= $R2
     ${If} ${Silent}
-      nsExec::ExecToLog 'taskkill /IM StudyApp.exe /F'
-      Sleep 800
+      Push "THẤT BẠI: StudyApp vẫn đang chạy sau 30 giây, hủy cài đặt."
+      Call LogUpdate
+      Abort "StudyApp vẫn đang chạy nên không cập nhật được. Hãy đóng app rồi chạy lại bộ cài."
     ${Else}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
         "StudyApp đang chạy. Hãy đóng app rồi bấm Retry (Thử lại) để tiếp tục cài đặt." \
-        IDRETRY retry
+        IDRETRY retry_wait
+      Push "Người dùng hủy cài đặt vì StudyApp đang chạy."
+      Call LogUpdate
       Abort "Đã hủy cài đặt vì StudyApp đang chạy."
+      retry_wait:
+      StrCpy $R0 0
+      Goto wait_loop
     ${EndIf}
   ${EndIf}
+  Sleep 500
+  IntOp $R0 $R0 + 1
+  Goto wait_loop
 FunctionEnd
 
 Function .onInit
@@ -93,14 +138,52 @@ Function .onInit
   ${If} $0 != ""
     StrCpy $INSTDIR $0
   ${EndIf}
+  ${If} ${Silent}
+    Push "Bắt đầu cài đặt im lặng (nâng cấp tự động) vào $INSTDIR."
+  ${Else}
+    Push "Bắt đầu cài đặt giao diện vào $INSTDIR."
+  ${EndIf}
+  Call LogUpdate
   Call CheckAppRunning
+FunctionEnd
+
+Function .onInstSuccess
+  Push "Cài đặt thành công v${VERSION} tại $INSTDIR."
+  Call LogUpdate
+  ; Nâng cấp im lặng (tự cập nhật): mở lại app sau khi cài xong.
+  ${If} ${Silent}
+    Push "Mở lại StudyApp sau nâng cấp im lặng."
+    Call LogUpdate
+    Exec '"$INSTDIR\StudyApp.exe"'
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  Push "Cài đặt THẤT BẠI (v${VERSION}, $INSTDIR)."
+  Call LogUpdate
+  ; Nếu đã đổi tên file cũ mà file mới chưa ghi được, trả lại tên cũ để
+  ; app cũ vẫn mở được thay vì hỏng hẳn.
+  ${IfNot} ${FileExists} "$INSTDIR\StudyApp.exe"
+    Rename "$INSTDIR\StudyApp.exe.old" "$INSTDIR\StudyApp.exe"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\resources\app.asar"
+    Rename "$INSTDIR\resources\app.asar.old" "$INSTDIR\resources\app.asar"
+  ${EndIf}
 FunctionEnd
 
 Section "StudyApp (bắt buộc)" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+  ; Đổi tên exe/asar cũ trước khi ghi đè: file còn bị khóa (antivirus quét,
+  ; tiến trình vừa tắt) vẫn rename được trên Windows, ghi đè thẳng thì không.
+  Delete "$INSTDIR\StudyApp.exe.old"
+  Rename "$INSTDIR\StudyApp.exe" "$INSTDIR\StudyApp.exe.old"
+  Delete "$INSTDIR\resources\app.asar.old"
+  Rename "$INSTDIR\resources\app.asar" "$INSTDIR\resources\app.asar.old"
   File /r "${APP_DIR}\*.*"
   File "assets\icon.ico"
+  Delete /REBOOTOK "$INSTDIR\StudyApp.exe.old"
+  Delete /REBOOTOK "$INSTDIR\resources\app.asar.old"
 
   ; Marker để app biết mình là bản cài đặt (tự cập nhật qua Setup).
   FileOpen $0 "$INSTDIR\installed.json" w
@@ -132,10 +215,6 @@ Section "StudyApp (bắt buộc)" SecMain
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/Wyz1710/StudyApp"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "HelpLink" "https://github.com/Wyz1710/StudyApp/releases"
 
-  ; Nâng cấp im lặng (tự cập nhật): mở lại app sau khi cài xong.
-  ${If} ${Silent}
-    Exec '"$INSTDIR\StudyApp.exe"'
-  ${EndIf}
 SectionEnd
 
 Section "Shortcut ngoài Desktop" SecDesktop
@@ -150,22 +229,37 @@ SectionEnd
 
 Function un.onInit
   SetShellVarContext current
-  ; Đang chạy thì nhắc đóng / im lặng thì đóng luôn.
-  retry:
+  ; Đang chạy thì nhắc đóng / im lặng thì đóng rồi chờ thoát hẳn.
+  StrCpy $R0 0
+  StrCpy $R1 0
+  wait_loop:
   nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq StudyApp.exe" /NH | find /I "StudyApp.exe"'
   Pop $0
   Pop $1
-  ${If} $0 == 0
+  ${If} $0 != 0
+    Return
+  ${EndIf}
+  ${If} ${Silent}
+  ${AndIf} $R1 == 0
+    nsExec::ExecToLog 'taskkill /IM StudyApp.exe /F'
+    StrCpy $R1 1
+  ${EndIf}
+  ${If} $R0 >= 60
     ${If} ${Silent}
-      nsExec::ExecToLog 'taskkill /IM StudyApp.exe /F'
-      Sleep 800
+      Abort "StudyApp vẫn đang chạy nên không gỡ cài đặt được."
     ${Else}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
         "StudyApp đang chạy. Hãy đóng app rồi bấm Retry (Thử lại) để gỡ cài đặt." \
-        IDRETRY retry
+        IDRETRY retry_wait
       Abort "Đã hủy gỡ cài đặt vì StudyApp đang chạy."
+      retry_wait:
+      StrCpy $R0 0
+      Goto wait_loop
     ${EndIf}
   ${EndIf}
+  Sleep 500
+  IntOp $R0 $R0 + 1
+  Goto wait_loop
 FunctionEnd
 
 Section "Uninstall"

@@ -81,10 +81,21 @@
               status.textContent = st.state === "downloading"
                 ? `Đang tải… ${st.percent ?? 0}%`
                 : st.message;
-              if (st.state === "ready" || st.state === "error") {
+              if (st.pendingUpdate?.state === "failed") {
                 clearInterval(pollTimer);
                 pollTimer = null;
-                if (st.state === "error") { now.disabled = false; later.disabled = false; }
+                showFailureBanner(st.pendingUpdate);
+              } else if (st.state === "ready") {
+                // Bộ cài đang được mở; app sẽ đóng khi nó khởi động thật.
+                // Nếu không mở được, banner thất bại sẽ hiện thay thế.
+                clearInterval(pollTimer);
+                pollTimer = null;
+                pollInstallOutcome(status, now, later);
+              } else if (st.state === "error") {
+                clearInterval(pollTimer);
+                pollTimer = null;
+                now.disabled = false;
+                later.disabled = false;
               }
             } catch { /* app sắp đóng để mở bản mới */ }
           }, 600);
@@ -105,6 +116,99 @@
     }
     banner.append(barWrap, status, row);
     document.body.append(banner);
+  }
+
+  // Lần cập nhật trước chưa thành công (app vẫn bản cũ): báo rõ + cho chạy
+  // lại bộ cài đã tải, thay vì im lặng như bản cũ.
+  function showFailureBanner(pending) {
+    closeBanner();
+    banner = el("div", "sa-update");
+    banner.setAttribute("role", "alertdialog");
+    banner.setAttribute("aria-label", "Cập nhật chưa thành công");
+    const head = el("div", "sa-update-head");
+    head.append(el("span", "sa-update-tag", "CHƯA XONG"),
+      el("strong", "", "Cập nhật chưa thành công"));
+    const close = el("button", "sa-update-x", "×");
+    close.title = "Để sau";
+    close.onclick = () => dismissFailure(pending);
+    head.append(close);
+    banner.append(head);
+    banner.append(el("p", "sa-update-msg", pending.message));
+    const status = el("p", "sa-update-status", "");
+    status.hidden = true;
+    const row = el("div", "sa-update-row");
+    const later = el("button", "sa-btn sa-btn-ghost", "Để sau");
+    later.onclick = () => dismissFailure(pending);
+    row.append(later);
+    const manual = el("a", "sa-btn sa-btn-ghost", "Tải thủ công");
+    manual.href = appInfo?.releasesPage || "https://github.com/Wyz1710/StudyApp/releases";
+    manual.target = "_blank";
+    manual.rel = "noopener";
+    row.append(manual);
+    if (pending.exeExists) {
+      const retry = el("button", "sa-btn sa-btn-main", "Chạy lại bộ cài");
+      retry.onclick = async () => {
+        retry.disabled = true;
+        later.disabled = true;
+        status.hidden = false;
+        status.textContent = "Đang mở lại bộ cài…";
+        try {
+          const r = await call("retryUpdateInstall");
+          status.textContent = r.message;
+          if (!r.started) { retry.disabled = false; later.disabled = false; }
+          else pollInstallOutcome(status, retry, later);
+        } catch (e) {
+          status.textContent = `Không chạy lại được bộ cài: ${e.message}. Hãy tải thủ công từ trang Releases.`;
+          retry.disabled = false;
+          later.disabled = false;
+        }
+      };
+      row.append(retry);
+    }
+    banner.append(status, row);
+    document.body.append(banner);
+  }
+
+  function dismissFailure(pending) {
+    try {
+      localStorage.setItem(DISMISS_KEY,
+        `failed:${pending.targetVersion}:${pending.attempts}`);
+    } catch { /* ignore */ }
+    closeBanner();
+  }
+
+  function failureDismissed(pending) {
+    try {
+      return localStorage.getItem(DISMISS_KEY)
+        === `failed:${pending.targetVersion}:${pending.attempts}`;
+    } catch { return false; }
+  }
+
+  // Sau khi bộ cài được yêu cầu chạy, app sẽ đóng. Nếu bộ cài không khởi
+  // động được, app vẫn mở và trạng thái chuyển thành thất bại -> hiện lại
+  // banner thay vì để người dùng tưởng đang cập nhật.
+  function pollInstallOutcome(status, ...buttons) {
+    let ticks = 0;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      ticks++;
+      try {
+        const st = await call("getUpdateStatus");
+        if (st.pendingUpdate?.state === "failed") {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          showFailureBanner(st.pendingUpdate);
+          return;
+        }
+        if (st.state === "error") {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          status.textContent = st.message;
+          for (const b of buttons) b.disabled = false;
+        }
+      } catch { /* app đang đóng để cài bản mới */ }
+      if (ticks > 50) { clearInterval(pollTimer); pollTimer = null; }
+    }, 600);
   }
 
   function dismiss(version) {
@@ -157,6 +261,12 @@
       btn.textContent = `StudyApp v${appInfo.version} · Kiểm tra cập nhật`;
     };
     document.body.append(btn);
+    // Lần cập nhật trước thất bại thì báo ngay, không chờ kiểm tra bản mới.
+    const pending = appInfo.pendingUpdate;
+    if (pending?.state === "failed" && !failureDismissed(pending)) {
+      showFailureBanner(pending);
+      return;
+    }
     // Kiểm tra tự động sau khi mở app, không chặn giao diện.
     setTimeout(() => check(false), 2500);
   }
