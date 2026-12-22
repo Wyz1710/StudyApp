@@ -9,8 +9,13 @@ không cần cài Node.js.
 
 Tải ở mục Releases của repo:
 
-- `StudyApp-v1.2.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài.
-- `StudyApp-v1.2.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
+- `StudyApp-Setup-v1.3.0.exe` — **bản cài đặt khuyên dùng**: cài per-user
+  vào `%LOCALAPPDATA%\Programs\StudyApp` (không cần admin), shortcut Start
+  Menu (Windows Search tìm thấy "StudyApp") + Desktop tùy chọn, hiện trong
+  Control Panel / Settings > Apps, gỡ cài đặt mặc định giữ dữ liệu học.
+- `StudyApp-v1.3.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài
+  (không có trong Start Menu/Control Panel).
+- `StudyApp-v1.3.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
 
 App chưa ký số: SmartScreen cảnh báo lần đầu thì **More info → Run anyway**.
 Dữ liệu lưu tại `%APPDATA%\StudyApp\data` (môn, tài liệu, flashcard, cài đặt
@@ -31,16 +36,21 @@ npm start                  # mở app (server lấy từ thư mục cha)
 
 ```bash
 cd desktop
-npm run dist:win           # portable + NSIS setup, x64 -> desktop/dist/
-                           # (NSIS setup cần Windows hoặc Linux có Wine)
+npm run dist:win           # win-unpacked (dir) + portable, x64 -> desktop/dist/
+node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.3.0
+# Installer NSIS (makensis chạy được trên Linux, không cần Wine):
+makensis -DVERSION=1.3.0 -DAPP_DIR=dist/win-unpacked \
+  -DOUT_FILE=../../StudyApp-Setup-v1.3.0.exe \
+  -DESTIMATED_SIZE_KB=$(du -sk dist/win-unpacked | cut -f1) installer.nsi
+# Bản zip thư mục: nén dist/win-unpacked thành StudyApp-v1.3.0-win-x64.zip
 ```
 
 - `server.mjs`, `public/` và `node_modules/{fflate,unpdf}` được đưa vào
   `resources/server/` (extraResources, ngoài asar) để tiến trình server con
   đọc được; `main.cjs` + icon nằm trong asar.
-- `signAndEditExecutable: false`: build trên Linux không cần Wine và không
-  ký số. Muốn icon nhúng vào .exe + ký số thật thì build trên Windows
-  (hoặc Linux có Wine) và bỏ tùy chọn đó.
+- `signAndEditExecutable: false`: electron-builder không sửa exe (không cần
+  Wine); icon + version info được nhúng vào `StudyApp.exe` bằng
+  `embed-icon.cjs` (resedit thuần JS). App vẫn chưa ký số.
 - Icon: `assets/icon.png` / `assets/icon.ico`, vẽ bằng `make-icon.py`
   (concept sổ tay kỹ sư: giấy kẻ ô, mực đen, tick đỏ).
 
@@ -51,9 +61,12 @@ npm run dist:win           # portable + NSIS setup, x64 -> desktop/dist/
   trong userData).
 - Đóng app tắt server nội bộ sạch; link ngoài mở bằng trình duyệt hệ thống.
 - Tự cập nhật: server kiểm tra GitHub Releases (repo Wyz1710/StudyApp) khi
-  mở app + nút kiểm tra thủ công trong giao diện; bản portable tải .exe mới
-  vào `userData/updates/`, verify sha256 theo digest GitHub API, ghi
-  `userData/update-install.json`; main process hẹn chạy bản mới sau 2 giây
-  rồi đóng bản cũ (tránh single-instance lock). Bản zip thư mục/dev chỉ
-  hướng dẫn tải thủ công từ trang Releases. Không tự cài ngầm.
+  mở app + nút kiểm tra thủ công trong giao diện; ưu tiên asset
+  `StudyApp-Setup-v*.exe`, tải vào `userData/updates/`, verify sha256 theo
+  digest GitHub API, ghi `userData/update-install.json` kèm kind/mode;
+  main process hẹn chạy sau 2 giây rồi đóng bản cũ. Bản đã cài đặt
+  (installer ghi `installed.json` cạnh exe) chạy Setup im lặng `/S` nâng
+  cấp tại chỗ rồi mở lại app; bản portable mở giao diện Setup để chuyển
+  thành bản cài đặt. Bản zip thư mục/dev chỉ hướng dẫn tải thủ công.
+  Không tự cài ngầm.
 - Server chỉ nghe `127.0.0.1`, cổng trống ngẫu nhiên mỗi lần mở.

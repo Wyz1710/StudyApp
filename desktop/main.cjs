@@ -32,6 +32,20 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
+// Phân biệt bản cài đặt (installer ghi installed.json cạnh StudyApp.exe)
+// với bản portable (electron-builder đặt PORTABLE_EXECUTABLE_FILE) và
+// bản thư mục/dev. Tự cập nhật dựa vào đây để chọn asset Setup/portable.
+function installKind() {
+  if (!app.isPackaged) return "dev";
+  if (process.env.PORTABLE_EXECUTABLE_FILE) return "portable";
+  try {
+    const marker = JSON.parse(fs.readFileSync(
+      path.join(path.dirname(process.execPath), "installed.json"), "utf8"));
+    if (marker && marker.installed === true) return "installed";
+  } catch { /* không có marker: bản thư mục giải nén */ }
+  return "folder";
+}
+
 function serverDir() {
   // Bản đóng gói: server + public + node_modules nằm ở resources/server
   // (extraResources, ngoài asar để tiến trình Node con đọc được).
@@ -93,6 +107,7 @@ async function startServer() {
         STUDYAPP_VERSION: app.getVersion(),
         // electron-builder portable đặt biến này = đường dẫn file .exe đang chạy.
         STUDYAPP_PORTABLE_EXE: process.env.PORTABLE_EXECUTABLE_FILE || "",
+        STUDYAPP_INSTALL_KIND: installKind(),
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -170,7 +185,7 @@ function watchForUpdateInstall() {
       return;
     }
     try { fs.unlinkSync(flagPath); } catch { /* ignore */ }
-    launchUpdatedApp(resolved);
+    launchUpdatedApp(resolved, String(info?.kind ?? "portable"), String(info?.mode ?? ""));
   };
   check(); // còn sót từ lần trước (vd app bị đóng giữa chừng)
   try {
@@ -180,15 +195,20 @@ function watchForUpdateInstall() {
   } catch { /* không watch được thì lần mở sau vẫn xử lý ở check() đầu */ }
 }
 
-function launchUpdatedApp(exePath) {
+function launchUpdatedApp(exePath, kind = "portable", mode = "") {
   const { spawn: spawnChild } = require("node:child_process");
+  // kind=setup + mode=upgrade (đã cài đặt): chạy installer im lặng /S để
+  // nâng cấp tại chỗ. kind=setup + mode=install (từ portable): mở giao
+  // diện installer để người dùng chọn thư mục/shortcut như cài mới.
+  const silent = kind === "setup" && mode === "upgrade";
   try {
     if (process.platform === "win32") {
       // Chờ 2 giây cho bản cũ thoát + nhả single-instance lock rồi mở bản mới.
-      spawnChild("cmd.exe", ["/c", `timeout /t 2 /nobreak >nul & start "" "${exePath}"`],
+      spawnChild("cmd.exe", ["/c",
+        `timeout /t 2 /nobreak >nul & start "" "${exePath}"${silent ? " /S" : ""}`],
         { detached: true, stdio: "ignore", windowsHide: true }).unref();
     } else {
-      spawnChild("/bin/sh", ["-c", `sleep 2; exec "${exePath}"`],
+      spawnChild("/bin/sh", ["-c", `sleep 2; exec "${exePath}"${silent ? " /S" : ""}`],
         { detached: true, stdio: "ignore" }).unref();
     }
   } catch (err) {

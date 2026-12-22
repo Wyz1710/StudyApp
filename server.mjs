@@ -29,9 +29,14 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.2.0";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.3.0";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
+// installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
+// portable = file portable 1 file, folder/dev/web = còn lại.
+const INSTALL_KIND = process.env.STUDYAPP_INSTALL_KIND
+  || (PORTABLE_EXE ? "portable" : "folder");
+const CAN_SELF_UPDATE = IS_DESKTOP && ["installed", "portable"].includes(INSTALL_KIND);
 const UPDATE_API_URL = process.env.STUDYAPP_UPDATE_API_URL
   || "https://api.github.com/repos/Wyz1710/StudyApp/releases/latest";
 const UPDATE_TEST_MODE = Boolean(process.env.STUDYAPP_UPDATE_API_URL);
@@ -857,10 +862,15 @@ async function checkForUpdate() {
   }
   const hasUpdate = compareSemver(latest, APP_VERSION) > 0;
   const assets = Array.isArray(data.assets) ? data.assets : [];
-  const assetRaw = assets.find((a) => /win-portable\.exe$/i.test(a?.name ?? ""))
-    ?? assets.find((a) => /\.exe$/i.test(a?.name ?? ""));
+  // Ưu tiên installer Setup: bản đã cài nâng cấp tại chỗ, bản portable
+  // chuyển thành bản cài đặt hẳn hoi (Start Menu/Search/Control Panel).
+  // Release cũ không có Setup thì mới dùng portable.
+  const setupRaw = assets.find((a) => /^StudyApp-Setup-v[\d.]+\.exe$/i.test(a?.name ?? ""));
+  const portableRaw = assets.find((a) => /win-portable\.exe$/i.test(a?.name ?? ""));
+  const assetRaw = setupRaw ?? portableRaw;
+  const assetKind = setupRaw ? "setup" : portableRaw ? "portable" : "";
   const asset = assetRaw && isAllowedAssetUrl(assetRaw.browser_download_url ?? "")
-    ? { name: assetRaw.name, url: assetRaw.browser_download_url,
+    ? { name: assetRaw.name, url: assetRaw.browser_download_url, kind: assetKind,
         size: Number(assetRaw.size) || 0, digest: String(assetRaw.digest ?? "") }
     : null;
   const info = { hasUpdate, latestVersion: latest,
@@ -869,7 +879,7 @@ async function checkForUpdate() {
       ? `Bạn đang dùng bản mới nhất (v${APP_VERSION}).`
       : asset
         ? `Đã có StudyApp v${latest} (bạn đang dùng v${APP_VERSION}).`
-        : `Đã có StudyApp v${latest} nhưng release chưa có file portable .exe để tự cập nhật. Hãy tải thủ công từ trang Releases.` };
+        : `Đã có StudyApp v${latest} nhưng release chưa có file Setup/portable .exe để tự cập nhật. Hãy tải thủ công từ trang Releases.` };
   updateCache = info;
   return info;
 }
@@ -877,7 +887,8 @@ async function checkForUpdate() {
 async function startUpdateDownload(info) {
   const dir = join(DATA_DIR, "..", "updates");
   mkdirSync(dir, { recursive: true });
-  const fileName = `StudyApp-v${info.latestVersion}-win-portable.exe`;
+  const fileName = String(info.asset.name).replace(/[^\w.\- ]/g, "_")
+    || `StudyApp-v${info.latestVersion}-win-portable.exe`;
   const partPath = join(dir, `${fileName}.part`);
   const finalPath = join(dir, fileName);
   updateJob = { state: "downloading", percent: 0, version: info.latestVersion, filePath: "",
@@ -910,11 +921,19 @@ async function startUpdateDownload(info) {
     }
     renameSync(partPath, finalPath);
     // Báo cho tiến trình Electron (main) chạy bản mới rồi đóng bản cũ.
-    // Bản local web không có main nên chỉ ghi file, UI hướng dẫn chạy thủ công.
+    // kind=setup: main chạy installer (im lặng /S nếu đang là bản đã cài,
+    // mở giao diện cài đặt nếu chuyển từ portable). kind=portable: mở
+    // thẳng file portable mới như trước.
+    const kind = info.asset.kind === "setup" ? "setup" : "portable";
+    const mode = kind === "setup"
+      ? (INSTALL_KIND === "installed" ? "upgrade" : "install") : "";
     writeFileSync(join(DATA_DIR, "..", "update-install.json"),
-      JSON.stringify({ exePath: finalPath, version: info.latestVersion, requestedAt: nowIso() }, null, 2));
+      JSON.stringify({ exePath: finalPath, version: info.latestVersion,
+        kind, mode, requestedAt: nowIso() }, null, 2));
     updateJob = { state: "ready", percent: 100, version: info.latestVersion, filePath: finalPath,
-      message: `Đã tải xong StudyApp v${info.latestVersion}. App sẽ mở bản mới và đóng bản cũ — dữ liệu của bạn giữ nguyên.` };
+      message: kind === "setup" && mode === "install"
+        ? `Đã tải xong bộ cài StudyApp v${info.latestVersion}. App sẽ đóng và mở trình cài đặt — cài xong app sẽ có trong Start Menu và Control Panel, dữ liệu học giữ nguyên.`
+        : `Đã tải xong StudyApp v${info.latestVersion}. App sẽ cập nhật và mở bản mới — dữ liệu của bạn giữ nguyên.` };
   } catch (e) {
     try { unlinkSync(partPath); } catch { /* ignore */ }
     updateJob = { state: "error", percent: 0, version: info.latestVersion, filePath: "",
@@ -1427,19 +1446,21 @@ const actions = {
   /* ----- tự cập nhật từ GitHub Releases ----- */
   async getAppInfo() {
     return { version: APP_VERSION, desktop: IS_DESKTOP, portable: Boolean(PORTABLE_EXE),
+      installKind: INSTALL_KIND, canSelfUpdate: CAN_SELF_UPDATE,
       releasesPage: RELEASES_PAGE, updateState: publicUpdateState() };
   },
 
   async checkUpdate() {
     const info = await checkForUpdate();
     return { ...info, version: APP_VERSION, desktop: IS_DESKTOP, portable: Boolean(PORTABLE_EXE),
+      installKind: INSTALL_KIND, canSelfUpdate: CAN_SELF_UPDATE,
       releasesPage: RELEASES_PAGE };
   },
 
   async downloadUpdate() {
-    if (!IS_DESKTOP || !PORTABLE_EXE) {
+    if (!CAN_SELF_UPDATE) {
       return { started: false, manual: true, releasesPage: RELEASES_PAGE,
-        message: "Bản này không tự thay file được (bản thư mục/local web). Hãy tải bản mới từ trang Releases rồi chạy file mới — dữ liệu giữ nguyên." };
+        message: "Bản này không tự cập nhật được (bản thư mục/local web). Hãy tải StudyApp-Setup từ trang Releases và cài đặt — dữ liệu giữ nguyên." };
     }
     if (updateJob.state === "downloading") return { started: true, message: "Đang tải bản cập nhật…" };
     const info = updateCache?.hasUpdate ? updateCache : await checkForUpdate();

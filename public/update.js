@@ -58,7 +58,7 @@
     const later = el("button", "sa-btn sa-btn-ghost", "Để sau");
     later.onclick = () => dismiss(info.latestVersion);
     row.append(later);
-    if (info.portable && info.asset) {
+    if ((info.canSelfUpdate ?? info.portable) && info.asset) {
       const now = el("button", "sa-btn sa-btn-main", "Cập nhật ngay");
       now.onclick = async () => {
         now.disabled = true;

@@ -8,12 +8,16 @@ Feynman check và dashboard khái niệm hay sai.
 
 ## Cách 1 — App desktop Windows (khuyên dùng)
 
-Vào mục **Releases** của repo này, tải
-**`StudyApp-v1.2.0-win-portable.exe`** — app desktop 1 file duy nhất: tải về
-bấm chạy luôn, không cài đặt, mở như phần mềm bình thường (muốn có icon
-ngoài Desktop thì chuột phải file → Send to → Desktop). Ngoài ra còn
-`StudyApp-v1.2.0-win-x64.zip` là bản thư mục (giải nén, chạy `StudyApp.exe`)
-cho ai thích dạng đó.
+Vào mục **Releases** của repo này, tải **`StudyApp-Setup-v1.3.0.exe`** và
+cài như phần mềm bình thường: cài vào `%LOCALAPPDATA%\Programs\StudyApp`
+(không cần quyền admin), có shortcut **Start Menu** (gõ "StudyApp" trong
+Windows Search là thấy), shortcut Desktop tùy chọn lúc cài, và hiện trong
+**Control Panel / Settings > Apps** để gỡ cài đặt đàng hoàng. Gỡ cài đặt
+mặc định **giữ lại dữ liệu học** (app hỏi trước khi xóa).
+
+Ngoài ra còn `StudyApp-v1.3.0-win-portable.exe` (1 file bấm chạy, không
+cài — bản này không có trong Start Menu/Control Panel) và
+`StudyApp-v1.3.0-win-x64.zip` (bản thư mục) cho ai thích dạng đó.
 
 App desktop **không cần cài Node.js**, không mở trình duyệt: cửa sổ app tự
 chứa toàn bộ giao diện, server chạy ngầm bên trong app. Dữ liệu (môn học,
@@ -85,11 +89,12 @@ App tự kiểm tra bản mới trên GitHub Releases của repo này mỗi lầ
 **Kiểm tra cập nhật** kèm số version ở góc dưới phải màn hình.
 
 - Có bản mới, app hiện thông báo kèm tóm tắt thay đổi. Bấm
-  **Cập nhật ngay** (bản portable .exe): app tải file bản mới kèm tiến
-  trình %, kiểm tra toàn vẹn bằng mã sha256 GitHub công bố, tải xong tự
-  mở bản mới và đóng bản cũ. Dữ liệu học giữ nguyên. App **không** tự
-  tải/cài ngầm — bạn bấm mới cập nhật. Bấm **Để sau** thì app không nhắc
-  lại version đó nữa (vẫn kiểm tra thủ công được).
+  **Cập nhật ngay**: app tải bộ cài `StudyApp-Setup` bản mới kèm tiến
+  trình %, kiểm tra toàn vẹn bằng mã sha256 GitHub công bố. Bản đã cài
+  đặt sẽ tự nâng cấp tại chỗ rồi mở lại app; bản portable sẽ mở trình cài
+  đặt để chuyển thành bản cài đặt hẳn hoi. Dữ liệu học giữ nguyên. App
+  **không** tự tải/cài ngầm — bạn bấm mới cập nhật. Bấm **Để sau** thì app
+  không nhắc lại version đó nữa (vẫn kiểm tra thủ công được).
 - Chỉ tải file từ đúng repo `Wyz1710/StudyApp` trên GitHub; file sai mã
   kiểm tra sẽ bị hủy và báo rõ, app hiện tại không bị ảnh hưởng.
 - Bản zip thư mục và bản local web không tự thay file được: app hiện nút
