@@ -440,7 +440,7 @@ body.sa-home .mb-face{height:178px;background:linear-gradient(180deg,#c2dccd,#9d
 .book-title{font-size:13.5px;font-weight:800;letter-spacing:.02em;inset:22px 4px 24px;line-height:1.3}
 .shelf-decor{display:flex !important;margin-left:auto;font-size:34px;align-self:flex-end;padding:0 8px 6px}
 .decor-0 i::before{content:"🪴"}.decor-1 i::before{content:"🕰"}.decor-2 i::before{content:"🐱 🕯"}
-/* vở kem + boombox mint như bản Muse */
+/* Sổ ghi chép và hộp nhạc */
 .cozy-notebook{left:1.8%;width:63%;height:23%;bottom:2.4%}
 body.sa-home #music-box{right:1.8%;bottom:2.4%;width:min(330px,24vw)}
 @media (max-width:1100px){.cozy-window{display:none}.cozy-shelf{left:12px;right:12px;width:auto}.cozy-notebook{left:12px;right:12px;width:auto}}
@@ -455,7 +455,7 @@ body.sa-home #music-box{right:1.8%;bottom:2.4%;width:min(330px,24vw)}
 .cozy-shelf .shelf-row:nth-child(1) .shelf-books .book:nth-child(3n),.cozy-shelf .shelf-row:nth-child(2) .shelf-books .book:nth-child(3n),.cozy-shelf .shelf-row:nth-child(3) .shelf-books .book:nth-child(3n){height:156px !important}
 .cozy-shelf .shelf-books .book-new{height:150px !important;width:104px !important}
 
-/* ===== SÁCH MẢNH + DECOR LẤP KỆ (đồng bộ Muse, 23/12) ===== */
+/* ===== Sách và vật dụng trang trí trên kệ ===== */
 .shelf-books{gap:7px;left:4.5%;right:3%}
 .shelf-books .book,.cozy-shelf .shelf-books .book{width:58px !important;height:148px !important;border-radius:4px 5px 0 0}
 .shelf-books .book:nth-child(2n),.cozy-shelf .shelf-books .book:nth-child(2n){width:54px !important;height:142px !important}

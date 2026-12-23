@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-// Shim tối thiểu cho các component SDK Muse dùng trong giao diện.
+// Shim tối thiểu cho các component SDK nội bộ dùng trong giao diện.
 export function SafeAreaTopScrim(_props: { backgroundColor?: string }) {
   return null;
 }

@@ -2,207 +2,161 @@
 
 # StudyApp
 
-**Upload tài liệu. Bấm một nút. Học từ chính tài liệu của bạn.**
-
-Ứng dụng học tập cá nhân cho sinh viên Computer Science — tạo môn, nạp slide
-theo tuần, rồi sinh tóm tắt, mindmap, flashcard, quiz, bài tập code và đề
-luyện thi ngay trong app, kèm trích nguồn tới từng trang tài liệu.
+**Ứng dụng học tập cá nhân, tạo nội dung ôn luyện từ tài liệu của người dùng.**
 
 [![Release](https://img.shields.io/github/v/release/Wyz1710/StudyApp?style=flat-square&label=version)](https://github.com/Wyz1710/StudyApp/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square)](#cài-đặt)
-[![Data](https://img.shields.io/badge/data-100%25%20local-success?style=flat-square)](#dữ-liệu--riêng-tư)
+[![Data](https://img.shields.io/badge/data-local-success?style=flat-square)](#dữ-liệu-và-quyền-riêng-tư)
 
-[**⬇ Tải bản mới nhất**](https://github.com/Wyz1710/StudyApp/releases/latest) ·
+[Tải bản mới nhất](https://github.com/Wyz1710/StudyApp/releases/latest) ·
 [Tính năng](#tính-năng) ·
-[AI provider](#ai-provider) ·
+[Nhà cung cấp AI](#nhà-cung-cấp-ai) ·
 [Cài đặt](#cài-đặt) ·
 [English](#english)
 
 </div>
 
----
+## Tổng quan
 
-## Cách học với StudyApp
+StudyApp hỗ trợ sinh viên tổ chức tài liệu theo môn học và tuần học, sau đó
+tạo nội dung ôn luyện trực tiếp trong ứng dụng. Nội dung được tạo từ tài liệu
+đã tải lên và kèm trích dẫn nguồn theo tệp hoặc trang khi có thể.
 
-```
-Tạo môn  →  Upload tài liệu theo tuần  →  Bấm "Tạo … từ tài liệu"  →  Ôn & luyện
-```
+Quy trình sử dụng:
 
-1. **Tạo môn học** — trang chủ chỉ có môn học, không lớp kỳ học thừa.
-2. **Upload tài liệu** — PDF, DOCX, PPTX, ảnh (OCR), text, code; tối đa
-   12 MB/file, nhóm theo tuần/chương.
-3. **Sinh nội dung trong app** — mỗi module có nút tạo riêng, chọn phạm vi
-   (1 file / 1 tuần / cả môn), số lượng và độ khó.
-4. **Học thật** — ôn flashcard theo lịch lặp lại ngắt quãng, viết code được
-   chấm test case, hỏi đáp bám tài liệu, luyện thi tính giờ cuối kỳ.
+1. Tạo môn học.
+2. Tải tài liệu theo tuần hoặc chương.
+3. Chọn phạm vi và tạo nội dung trong từng mô-đun.
+4. Ôn tập, luyện bài và kiểm tra tiến độ.
 
 ## Tính năng
 
-| Module | Làm được gì |
+| Mô-đun | Chức năng |
 | --- | --- |
-| **Tóm tắt** | Bản ngắn/vừa/chi tiết, tách phần bám tài liệu (kèm nguồn trang) và phần giải thích thêm, kèm thuật ngữ Anh–Việt |
-| **Mindmap** | Sơ đồ tương tác theo số nhánh chính bạn chọn, thêm bản đồ khái niệm |
-| **Flashcard** | Định nghĩa, điền khuyết, hỏi–đáp, đoán output; ôn SRS (Quên / Khó / Nhớ / Dễ), xuất CSV cho Anki |
-| **Quiz** | Chấm ngay, giải thích từng câu, kèm nguồn |
-| **Bài tập** | Viết code, sửa bug, đoán output, điền chỗ trống; gợi ý 3 tầng, lời giải, **compiler thật** cho Python, JavaScript, C/C++, Java, SQL với stdin và chấm test case |
-| **Ghi chú** | Markdown, bôi đen tài liệu để tạo flashcard/ghi chú |
-| **Hỏi đáp** | Trả lời từ chính tài liệu của bạn, trích nguồn; không có trong tài liệu thì nói rõ |
-| **Luyện thi** | Đề tính giờ cả môn, chấm tự động trắc nghiệm/code, rubric tự luận, phân tích điểm yếu, cheat sheet 1 trang |
-| **Feynman** | Bạn giải thích lại, app chỉ ra chỗ hổng |
-| **Dashboard** | Gợi ý buổi học 1–2 giờ từ thẻ đến hạn, khái niệm hay sai, bài tập dở dang — không nhắc nhở, không gamification |
+| Tóm tắt | Tóm tắt theo độ dài, thuật ngữ Anh–Việt và trích dẫn nguồn |
+| Sơ đồ tư duy | Sơ đồ tương tác và bản đồ khái niệm |
+| Thẻ ghi nhớ | Nhiều dạng thẻ, ôn tập ngắt quãng (SRS), xuất CSV cho Anki |
+| Trắc nghiệm | Chấm điểm tức thời, giải thích và trích dẫn nguồn |
+| Bài tập | Bài tập lập trình, gợi ý, lời giải và trình biên dịch cho Python, JavaScript, C/C++, Java, SQL |
+| Ghi chú | Soạn Markdown; tạo ghi chú hoặc thẻ ghi nhớ từ đoạn văn bản được chọn |
+| Hỏi đáp | Trả lời dựa trên tài liệu đã tải lên, kèm nguồn tham chiếu |
+| Luyện thi | Đề thi có giới hạn thời gian, chấm điểm tự động, phân tích nội dung cần ôn và bản tóm tắt một trang |
+| Feynman | Đánh giá phần trình bày của người dùng và xác định nội dung chưa rõ |
+| Tổng quan học tập | Đề xuất nội dung ôn tập dựa trên thẻ đến hạn và bài tập chưa hoàn thành |
+| Hộp nhạc | Phát trực tuyến hoặc tải nhạc YouTube/SoundCloud về thư viện cục bộ; quản lý danh sách phát |
 
-Thêm: giao diện **VI / EN** (nội dung sinh ra đổi theo ngôn ngữ đang chọn),
-tìm kiếm xuyên môn, sao lưu/khôi phục toàn bộ dữ liệu bằng JSON, tự cập nhật
-từ GitHub Releases.
+Ứng dụng hỗ trợ giao diện tiếng Việt và tiếng Anh. Ngôn ngữ của nội dung được
+tạo mới tuân theo ngôn ngữ giao diện đang chọn.
 
-> Nội dung sinh ra được giữ **gọn, không thừa**: hậu kiểm tự khử trùng, bỏ
-> mục lan man/lộ đáp án. Tài liệu lớn được chia phần chạy song song phủ
-> **100% nội dung** — không cắt bỏ đoạn nào để lấy tốc độ.
+## Nhà cung cấp AI
 
-## AI provider
+Người dùng tự cung cấp khóa API trong **Cài đặt AI**. Khóa được lưu trên thiết
+bị, hiển thị ở dạng che và không được đưa vào tệp sao lưu hoặc bản phát hành.
+Ứng dụng hiển thị nhà cung cấp đang hoạt động và có thể tự động chuyển sang
+nhà cung cấp dự phòng khi gặp giới hạn hạn mức hoặc lỗi mạng.
 
-Chọn trong **Cài đặt AI**, dán key của bạn (lưu trên máy, chỉ hiện dạng che),
-app hiển thị rõ provider nào đang **ACTIVE** và nội dung được sinh bằng
-provider/model nào. Hết quota hay lỗi mạng, app tự chuyển provider dự phòng
-theo thứ tự bạn sắp xếp.
-
-| Provider | Ghi chú |
+| Nhà cung cấp | Ghi chú |
 | --- | --- |
-| **Gemini API** | Mặc định; Flash-Lite cho tốc độ + quota rộng, Flash/Pro khi cần chất lượng |
-| **Groq** | Free tier, rất nhanh |
-| **OpenRouter** | Model `:free`, giới hạn theo ngày |
-| **Cloudflare Workers AI** | Free theo Neurons/ngày, cần Account ID + token |
-| **Cerebras** | Dùng thử $5/30 ngày, cần thẻ — không free vĩnh viễn |
-| **Claude (Anthropic API)** | Trả phí theo usage, key riêng |
-| **Custom** | Bất kỳ endpoint OpenAI-compatible nào |
-| **Ollama** | Chạy local trên máy bạn, không gửi dữ liệu ra ngoài; cần máy đủ mạnh và tải model vài GB |
+| Gemini API | Lựa chọn mặc định |
+| Groq | Gói miễn phí, giới hạn theo phút và theo ngày |
+| OpenRouter | Một số mô hình miễn phí, giới hạn theo ngày |
+| Cloudflare Workers AI | Cần Account ID và API token |
+| Cerebras | Gói dùng thử có thời hạn |
+| Anthropic API | Tính phí theo mức sử dụng |
+| Tùy chỉnh | Endpoint tương thích OpenAI |
+| Ollama | Chạy mô hình cục bộ, yêu cầu phần cứng và dung lượng phù hợp |
 
-Kết quả generate được **cache**: bấm lại cùng tham số không gọi AI lại, nên
-hết quota giữa buổi học vẫn ôn tiếp được với nội dung đã tạo.
+Kết quả tạo nội dung được lưu vào bộ nhớ đệm theo tham số đầu vào để tránh
+gọi lại nhà cung cấp khi không cần thiết.
 
 ## Cài đặt
 
-### Windows — app desktop (khuyên dùng)
+### Windows
 
-1. Vào [**Releases**](https://github.com/Wyz1710/StudyApp/releases/latest),
-   tải `StudyApp-Setup-*.exe`.
-2. Cài như phần mềm bình thường — không cần quyền admin, không cần Node.js,
-   không mở trình duyệt. Có shortcut Start Menu/Desktop và hiện trong
-   Control Panel / Settings > Apps.
-3. Mở app, vào **Cài đặt AI**, dán API key của bạn.
+1. Tải `StudyApp-Setup-<phiên-bản>.exe` từ
+   [Releases](https://github.com/Wyz1710/StudyApp/releases/latest).
+2. Chạy trình cài đặt. Ứng dụng được cài cho người dùng hiện tại, không yêu
+   cầu quyền quản trị viên hoặc Node.js.
+3. Mở StudyApp và cấu hình nhà cung cấp AI trong **Cài đặt AI**.
 
-Cài bản mới đè lên bản cũ thoải mái: dữ liệu học và API key giữ nguyên.
-App tự kiểm tra bản mới mỗi lần mở và chỉ cập nhật khi bạn bấm
-**Cập nhật ngay** (tải kèm tiến trình, kiểm tra sha256, không cài ngầm).
+Cài đặt phiên bản mới lên phiên bản cũ sẽ giữ nguyên dữ liệu học tập và khóa
+API. Ứng dụng kiểm tra bản cập nhật khi khởi động và chỉ cài đặt sau khi người
+dùng xác nhận. Tệp cập nhật được kiểm tra bằng SHA-256.
 
-Ngoài bản Setup còn có bản `portable` (1 file bấm chạy, không cài) và bản
-`win-x64.zip` (thư mục) trong cùng release.
+Bản phát hành cũng cung cấp tệp portable và tệp ZIP cho Windows x64.
 
-> App chưa ký số nên Windows SmartScreen có thể cảnh báo lần đầu chạy:
-> bấm **More info → Run anyway**. Đây là cảnh báo mặc định với phần mềm
-> chưa ký số.
+> Ứng dụng chưa được ký số. Windows SmartScreen có thể hiển thị cảnh báo trong
+> lần chạy đầu tiên; chọn **More info → Run anyway** để tiếp tục.
 
-### macOS / Linux / chạy từ source
+### macOS, Linux hoặc chạy từ mã nguồn
 
-Yêu cầu **Node.js 20+**:
+Yêu cầu Node.js 20 trở lên.
 
 ```bash
 git clone https://github.com/Wyz1710/StudyApp.git
 cd StudyApp
-npm install --omit=dev   # chỉ lần đầu
+npm install --omit=dev
 node server.mjs
 ```
 
-Mở <http://127.0.0.1:4173>. Trên Windows có thể bấm đúp `start.bat` thay cho
-các lệnh trên. Đổi cổng bằng biến `PORT`.
+Truy cập <http://127.0.0.1:4173>. Có thể thay đổi cổng bằng biến môi trường
+`PORT`.
 
-## Dữ liệu & riêng tư
+## Hộp nhạc
 
-- **Dữ liệu nằm trên máy bạn**: app desktop tại `%APPDATA%\StudyApp\data`,
-  bản local web tại thư mục `data/` cạnh app. Không tài khoản, không đồng bộ
-  đám mây — mỗi máy một dữ liệu riêng.
-- **API key** lưu trong thư mục dữ liệu đó, chỉ hiện dạng che trong app,
-  không nằm trong file backup xuất ra hay bản phát hành.
-- Text tài liệu chỉ được gửi tới **provider AI bạn chọn** khi generate /
-  hỏi đáp / OCR. Dùng Ollama thì phần này chạy hoàn toàn trên máy.
-- Code bài tập được gửi tới sandbox **Wandbox** (dự phòng Codapi) để chạy và
-  chấm — đừng chạy code chứa bí mật.
-- Server chỉ nghe tại `127.0.0.1`, không mở ra mạng LAN/internet.
-- Sao lưu: copy cả thư mục dữ liệu, hoặc dùng **Xuất JSON / Nhập JSON**
-  trong app.
+- Liên kết video YouTube hoặc bản nhạc SoundCloud được phát trực tuyến ngay;
+  tệp âm thanh có thể được tải xuống thư viện cục bộ trong nền.
+- Liên kết danh sách phát yêu cầu người dùng chọn các mục cần nhập.
+- Việc phân giải luồng phát sử dụng yt-dlp; chuyển đổi âm thanh sử dụng
+  ffmpeg. Hai công cụ được tải xuống trong lần sử dụng đầu tiên và được kiểm
+  tra SHA-256 trước khi chạy.
+- Spotify áp dụng DRM. StudyApp chỉ lưu liên kết và mở Spotify để phát; ứng
+  dụng không tải xuống hoặc loại bỏ biện pháp bảo vệ nội dung.
+- Chỉ nhập nội dung mà người dùng có quyền sử dụng.
 
-## Giới hạn cần biết
+## Dữ liệu và quyền riêng tư
 
-- Cần internet để gọi AI provider và chạy compiler (trừ generate bằng
-  Ollama local).
-- PDF scan không có lớp text: app báo rõ để bạn dán text hoặc upload ảnh
-  từng trang cho OCR.
-- Nội dung AI sinh có kèm nguồn nhưng vẫn có thể sai — đối chiếu trước khi
-  tin, nhất là test case bài tập.
+- Dữ liệu ứng dụng desktop được lưu tại `%APPDATA%\StudyApp\data`.
+- Bản chạy từ mã nguồn lưu dữ liệu trong thư mục `data/`.
+- Ứng dụng không yêu cầu tài khoản và không đồng bộ dữ liệu lên đám mây.
+- Nội dung tài liệu chỉ được gửi tới nhà cung cấp AI đã chọn khi tạo nội dung,
+  hỏi đáp hoặc nhận dạng ký tự quang học (OCR). Ollama xử lý hoàn toàn cục bộ.
+- Mã nguồn bài tập được gửi tới môi trường thực thi Wandbox hoặc Codapi để
+  biên dịch và chấm điểm.
+- Máy chủ cục bộ chỉ lắng nghe trên `127.0.0.1`.
 
-## Cấu trúc thư mục
+## Giới hạn
 
-```
+- Cần kết nối Internet để sử dụng nhà cung cấp AI trực tuyến, trình biên dịch
+  và phát nhạc trực tuyến.
+- PDF dạng ảnh quét không có lớp văn bản cần được nhập văn bản thủ công hoặc
+  xử lý OCR theo trang.
+- Nội dung do AI tạo có thể chứa sai sót và cần được đối chiếu với tài liệu gốc.
+
+## Cấu trúc dự án
+
+```text
 StudyApp/
-├── desktop/        App desktop Electron + bộ cài NSIS cho Windows
-├── server.mjs      Server Node: API, trích xuất tài liệu, AI, compiler
-├── public/         Giao diện đã đóng gói
-├── src/            Mã nguồn giao diện (React + TypeScript)
-├── start.bat/.sh   Chạy bản local web một chạm
-└── package.json    Node 20+, thư viện: unpdf, fflate
+├── desktop/       Ứng dụng Electron và trình cài đặt Windows
+├── docs/          Tài liệu phát triển và phát hành
+├── public/        Tài nguyên giao diện đã đóng gói
+├── src/           Mã nguồn giao diện
+├── server.mjs     Máy chủ ứng dụng
+├── music.mjs      Dịch vụ thư viện và phát nhạc
+└── package.json   Cấu hình Node.js
 ```
 
-Đóng gói app desktop từ source: xem [`desktop/README.md`](desktop/README.md).
-
----
+Xem [CHANGELOG.md](CHANGELOG.md) để biết lịch sử phiên bản và
+[CONTRIBUTING.md](CONTRIBUTING.md) để biết quy ước đóng góp.
 
 ## English
 
-**StudyApp** is a personal study app for Computer Science students. Create a
-subject, upload your weekly materials (PDF, DOCX, PPTX, images, code), and
-generate summaries, mindmaps, SRS flashcards, quizzes, coding exercises with
-a real compiler, and timed exam practice — all inside the app, with page-level
-sources. Bring your own AI key (Gemini, Groq, OpenRouter, Cloudflare,
-Cerebras, Claude, any OpenAI-compatible endpoint, or local Ollama); providers
-fail over automatically when one runs out of quota. UI and generated content
-switch between Vietnamese and English. All data stays on your machine.
+StudyApp is a local-first study application for organizing course materials
+and generating summaries, mind maps, spaced-repetition flashcards, quizzes,
+coding exercises, and timed exam practice from those materials. Users provide
+their own AI provider credentials or run a local model with Ollama. Study data
+remains on the user's device.
 
 Download the Windows installer from
-[Releases](https://github.com/Wyz1710/StudyApp/releases/latest), or run from
-source with Node.js 20+ (`npm install --omit=dev && node server.mjs`).
-
-
-## Hộp nhạc retro (v1.5.0)
-
-Phòng học cozy lofi: môn là sách thật trên kệ gỗ (kéo thả đổi chỗ), học trên
-cuốn vở giấy kem, góc bàn có máy cassette retro mint/cam/kem — bấm mở
-playlist, đóng lại nhạc vẫn phát nền.
-
-- Dán link **YouTube / SoundCloud** (track hoặc playlist) rồi bấm
-  **Tải về & phát**: app tự tải bằng **yt-dlp**, chuyển MP3/M4A bằng
-  **ffmpeg**, lưu file + thư viện/playlist trên máy và phát local — không
-  dùng player nhúng nên không bị chặn autoplay/nhúng. Có tiến trình %,
-  lỗi rõ + nút thử lại bài lỗi, chuyển bài/hết bài tự phát tiếp, shuffle,
-  repeat, tua, âm lượng. Xem trước vẫn có để chọn tối đa 50 bài.
-- **Spotify có DRM**: app chỉ lưu link vào thư viện/playlist và mở/đăng
-  nhập Spotify để nghe; không tải file, không vòng DRM.
-- **yt-dlp 2026.12.12** (~23MB, nguồn github.com/yt-dlp/yt-dlp) và
-  **ffmpeg 9.1 essentials** (gyan.dev, ~119MB) app tự tải lần đầu vào thư
-  mục dữ liệu khi nhập nhạc, verify sha256 (`4ecf269c…c76b6` /
-  `b9bbbb3a…58fd`) rồi mới dùng — bộ cài vì thế nhẹ hơn nhiều.
-- Nhạc lưu trên máy (`music/`), không vào backup JSON. Chỉ nhập nội dung
-  bạn có quyền sử dụng.
-
-## v1.5.1 — giao diện Muse Space + phát stream ngay
-
-- Trang chủ desktop đồng bộ bản Muse Space: tường chàm, cửa sổ mưa neon
-  rèm đỏ gạch, kệ gỗ dây đèn 14 bóng (sách flex-grow, decor từng tầng),
-  bàn gỗ vở xoắn giấy kem + boombox mint element thật (loa mute, cassette
-  LOFI TAPE mở playlist, phím prev/play/next, núm volume). Font Be Vietnam
-  Pro / Caveat / JetBrains Mono đóng gói offline.
-- Nhạc: dán link **video đơn** (kể cả kèm `list`/mix/radio) chỉ lấy đúng
-  1 bài, **phát stream ngay** qua proxy local (resolve yt-dlp + cache TTL,
-  forward Range để seek, hết hạn tự resolve lại, có file local thì ưu tiên
-  local), file **tải nền tùy chọn** về thư viện. **Playlist thật** mới hỏi
-  chọn số bài. Nguyên lý proxy/cache/fallback học từ kiến trúc riff
-  (AGPL — chỉ học nguyên lý, không copy code).
+[Releases](https://github.com/Wyz1710/StudyApp/releases/latest), or run the
+application from source with Node.js 20 or later.

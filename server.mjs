@@ -1,7 +1,7 @@
 // App học tập — bản local chạy trên máy tính của bạn.
 // Server Node thuần (không framework), dữ liệu lưu trong ./data (db.json,
 // settings.json, files/). AI: Gemini API (key tự nhập trong app) hoặc
-// Ollama chạy local. AI tích hợp của nền tảng Muse không chạy ngoài Muse.
+// Ollama chạy cục bộ trên thiết bị người dùng.
 // Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, createReadStream, statSync, readdirSync } from "node:fs";
@@ -97,7 +97,7 @@ const GEMINI_MODELS = [
 ];
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const BUILTIN_LABEL = "Ollama (local)";
-const BUILTIN_DESC = "Model chạy trên máy bạn qua Ollama (cần cài Ollama + tải model). AI tích hợp Muse không chạy ngoài nền tảng Muse nên bản local dùng Ollama thay thế.";
+const BUILTIN_DESC = "Mô hình chạy cục bộ qua Ollama. Cần cài Ollama và tải mô hình trước khi sử dụng.";
 const KEY_STORAGE_NOTE = "Key lưu trong settings.json ở thư mục dữ liệu của app trên máy bạn, chỉ hiện 4 ký tự cuối, không nằm trong file backup.";
 
 const rawSettings = loadJson(SETTINGS_PATH, {});
@@ -133,7 +133,7 @@ const OPENAI_PROVIDERS = {
     chunkChars: 40000, concurrency: 3, maxOutputTokens: 16384 },
   claude: { label: "Claude (Anthropic API)", baseUrl: "https://api.anthropic.com/v1",
     keyUrl: "https://console.anthropic.com/settings/keys",
-    limits: "API TRẢ PHÍ theo usage, không phải gói Muse/AI tích hợp Muse (chỉ có trong bản Muse). Desktop dùng Claude qua API key riêng bạn tự dán.",
+    limits: "Tính phí theo mức sử dụng. Cần khóa Anthropic API riêng.",
     defaultModel: "claude-sonnet-5-5", fastModel: "claude-haiku-5-5",
     models: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"],
     chunkChars: 40000, concurrency: 3, maxOutputTokens: 16384, anthropic: true },
