@@ -106,12 +106,16 @@ Truy cập <http://127.0.0.1:4173>. Có thể thay đổi cổng bằng biến m
 
 - Liên kết video YouTube hoặc bản nhạc SoundCloud được phát trực tuyến ngay;
   tệp âm thanh có thể được tải xuống thư viện cục bộ trong nền.
-- Liên kết danh sách phát yêu cầu người dùng chọn các mục cần nhập.
+- Nút **Import playlist**: dán liên kết danh sách phát YouTube hoặc Spotify,
+  xem trước danh sách, chọn các bài cần nhập vào danh sách phát trong thư
+  viện; bài đầu phát trực tuyến ngay, tải nền là tùy chọn.
+- Liên kết bài hát, album hoặc danh sách phát Spotify công khai được đọc
+  siêu dữ liệu (tên bài, nghệ sĩ, thời lượng) rồi khớp sang bản tương ứng
+  trên YouTube bằng yt-dlp để phát ngay. Không cần đăng nhập Spotify và
+  ứng dụng không tải nội dung DRM từ Spotify.
 - Việc phân giải luồng phát sử dụng yt-dlp; chuyển đổi âm thanh sử dụng
   ffmpeg. Hai công cụ được tải xuống trong lần sử dụng đầu tiên và được kiểm
   tra SHA-256 trước khi chạy.
-- Spotify áp dụng DRM. StudyApp chỉ lưu liên kết và mở Spotify để phát; ứng
-  dụng không tải xuống hoặc loại bỏ biện pháp bảo vệ nội dung.
 - Chỉ nhập nội dung mà người dùng có quyền sử dụng.
 
 ## Dữ liệu và quyền riêng tư

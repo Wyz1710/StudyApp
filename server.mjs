@@ -33,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.5.1";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.5.2";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -131,7 +131,7 @@ const OPENAI_PROVIDERS = {
     defaultModel: "gpt-oss-120b", fastModel: "qwen-3.8-27b",
     models: ["gpt-oss-120b", "qwen-3.8-27b"],
     chunkChars: 40000, concurrency: 3, maxOutputTokens: 16384 },
-  claude: { label: "Claude (Anthropic API)", baseUrl: "https://api.anthropic.com/v1",
+  claude: { label: "Anthropic API", baseUrl: "https://api.anthropic.com/v1",
     keyUrl: "https://console.anthropic.com/settings/keys",
     limits: "Tính phí theo mức sử dụng. Cần khóa Anthropic API riêng.",
     defaultModel: "claude-sonnet-5-5", fastModel: "claude-haiku-5-5",
@@ -190,10 +190,10 @@ function geminiApiStatus() {
   const last = settings.lastGeminiTest;
   const lastMatches = Boolean(last && hasKey && last.keyHint === keyHint);
   let state, label;
-  if (!hasKey) { state = "no_key"; label = "CHƯA CÓ KEY"; }
-  else if (lastMatches && last.ok === false) { state = "error"; label = "KEY LỖI"; }
-  else if (settings.provider === "gemini") { state = "active"; label = "ĐANG ACTIVE"; }
-  else { state = "saved_not_selected"; label = "ĐÃ LƯU KEY — CHƯA CHỌN"; }
+  if (!hasKey) { state = "no_key"; label = "Chưa có key"; }
+  else if (lastMatches && last.ok === false) { state = "error"; label = "Key lỗi"; }
+  else if (settings.provider === "gemini") { state = "active"; label = "Đang dùng"; }
+  else { state = "saved_not_selected"; label = "Đã lưu key — chưa chọn"; }
   return { state, label, hasKey, keyHint,
     provider: settings.provider, model: settings.geminiModel,
     lastTest: lastMatches ? { at: last.at ?? "", ok: Boolean(last.ok),
@@ -230,7 +230,7 @@ function providerStatus(id) {
   if (id === "builtin") {
     const active = settings.provider === "builtin";
     return { state: active ? "active" : "saved_not_selected",
-      label: active ? "ĐANG ACTIVE" : "LOCAL — CHƯA CHỌN",
+      label: active ? "Đang dùng" : "LOCAL — CHƯA CHỌN",
       hasKey: true, keyHint: "", provider: id, model: settings.ollamaModel, lastTest: null };
   }
   const cfg = settings.providers[id];
@@ -239,10 +239,10 @@ function providerStatus(id) {
   const last = cfg.lastTest;
   const lastMatches = Boolean(last && hasKey && last.keyHint === keyHint);
   let state, label;
-  if (!hasKey) { state = "no_key"; label = "CHƯA CÓ KEY"; }
-  else if (lastMatches && last.ok === false) { state = "error"; label = "KEY LỖI"; }
-  else if (settings.provider === id) { state = "active"; label = "ĐANG ACTIVE"; }
-  else { state = "saved_not_selected"; label = "ĐÃ LƯU KEY — CHƯA CHỌN"; }
+  if (!hasKey) { state = "no_key"; label = "Chưa có key"; }
+  else if (lastMatches && last.ok === false) { state = "error"; label = "Key lỗi"; }
+  else if (settings.provider === id) { state = "active"; label = "Đang dùng"; }
+  else { state = "saved_not_selected"; label = "Đã lưu key — chưa chọn"; }
   return { state, label, hasKey, keyHint, provider: id, model: cfg.model,
     configured: providerConfigured(id),
     lastTest: lastMatches ? { at: last.at ?? "", ok: Boolean(last.ok),
@@ -785,7 +785,7 @@ async function anthropicComplete(prompt, { jsonSchema = null, images = [], model
     || "https://api.anthropic.com/v1").replace(/\/$/, "");
   const startedAt = Date.now();
   setAiProgress({ active: true, provider: "claude", model, kind, attempt: 1,
-    startedAt, lastChunkAt: startedAt, charsReceived: 0, phase: "đang chờ Claude trả dữ liệu" });
+    startedAt, lastChunkAt: startedAt, charsReceived: 0, phase: "đang chờ Anthropic trả dữ liệu" });
   const content = [{ type: "text", text: prompt }];
   for (const img of images) {
     content.push({ type: "image", source: { type: "base64",
@@ -803,7 +803,7 @@ async function anthropicComplete(prompt, { jsonSchema = null, images = [], model
       body: JSON.stringify(body), signal: AbortSignal.timeout(300_000),
     });
   } catch (e) {
-    const err = new AiError(`Không kết nối được tới Claude API (lỗi mạng: ${sanitizeAiDetail(e?.cause?.code ?? e?.message ?? e, apiKey)}).`);
+    const err = new AiError(`Không kết nối được tới Anthropic API (lỗi mạng: ${sanitizeAiDetail(e?.cause?.code ?? e?.message ?? e, apiKey)}).`);
     err.kind = e?.name === "TimeoutError" ? "timeout" : "network";
     err.retryable = true; err.model = model; throw err;
   }
@@ -813,7 +813,7 @@ async function anthropicComplete(prompt, { jsonSchema = null, images = [], model
     try { detail = JSON.parse(bodyText)?.error?.message ?? ""; } catch { /* ignore */ }
     detail = sanitizeAiDetail(detail, apiKey);
     const err = new AiError(res.status === 401 || res.status === 403
-      ? "Claude API từ chối API key (key sai/thiếu quyền). Dán lại key từ Anthropic Console trong Cài đặt AI."
+      ? "Anthropic API từ chối API key (key sai/thiếu quyền). Dán lại key từ Anthropic Console trong Cài đặt AI."
       : res.status === 404 ? `Model Claude "${model}" không tồn tại (HTTP 404). Chọn model khác trong Cài đặt AI.`
       : res.status === 429 ? "Claude API bị giới hạn tốc độ/hết credit (HTTP 429). App sẽ chuyển provider dự phòng nếu có."
       : `Claude API trả lỗi HTTP ${res.status}${detail ? `: ${detail}` : ""}.`);

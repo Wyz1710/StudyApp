@@ -97,28 +97,18 @@
   bgLabel.appendChild(bgCheck);
   bgLabel.appendChild(document.createTextNode(lang==="en" ? " Download in background" : " Tải nền về thư viện"));
   bgLabel.title = lang==="en" ? "Optional: save the file to your library while streaming" : "Tùy chọn: lưu file về thư viện trong lúc nghe stream";
-  saveRow.appendChild(saveBtn); saveRow.appendChild(savePl); saveRow.appendChild(bgLabel); panel.appendChild(saveRow);
-  var spotifyRow = el("div", "mb-row"); spotifyRow.style.marginTop = "8px";
-  var spotifyLoginBtn = el("button", "mb-action ghost", lang==="en" ? "Log in to Spotify in app" : "Đăng nhập Spotify trong app"); spotifyLoginBtn.type="button";
-  spotifyLoginBtn.title = lang==="en" ? "Sign in once; session is kept in the app so Premium can play full tracks" : "Đăng nhập một lần, app giữ phiên để Premium phát đủ bài";
-  spotifyLoginBtn.addEventListener("click", function(){ window.open("https://accounts.spotify.com/login", "_blank", "width=520,height=720"); });
-  var spotifyOpenBtn = el("button", "mb-action ghost", lang==="en" ? "Open in Spotify" : "Mở trong Spotify"); spotifyOpenBtn.type="button";
-  spotifyOpenBtn.addEventListener("click", function(){
-    var t=currentTrack();
-    var url=(t && t.source==="spotify" && t.sourceUrl) ? t.sourceUrl : urlInput.value.trim();
-    if(!/open\.spotify\.com\/(track|playlist|album|episode|show)\//.test(url)){ setStatus(lang==="en"?"Paste or play a Spotify link first.":"Dán hoặc phát link Spotify trước đã."); return; }
-    window.open(url, "_blank");
-  });
-  spotifyRow.appendChild(spotifyLoginBtn); spotifyRow.appendChild(spotifyOpenBtn); panel.appendChild(spotifyRow);
+  var importPlBtn = el("button", "mb-action", lang==="en" ? "Import playlist" : "Import playlist"); importPlBtn.type="button";
+  importPlBtn.title = lang==="en" ? "Paste a YouTube/Spotify playlist link, preview and choose tracks" : "Dán link playlist YouTube/Spotify, xem trước rồi chọn bài import";
+  saveRow.appendChild(saveBtn); saveRow.appendChild(importPlBtn); saveRow.appendChild(savePl); saveRow.appendChild(bgLabel); panel.appendChild(saveRow);
   panel.appendChild(el("p", "mb-note", lang==="en"
-    ? "A single video link plays instantly as a stream (list/mix/radio ignored); the file downloads in the background. A real playlist asks how many tracks to import. Spotify has DRM: links only."
-    : "Link video đơn phát stream ngay (bỏ list/mix/radio), file tải nền về thư viện. Playlist thật mới hỏi chọn số bài. Spotify có DRM: chỉ lưu link."));
+    ? "A single video link plays instantly as a stream (list/mix/radio ignored); the file downloads in the background. A real playlist asks how many tracks to import. Spotify links are matched to YouTube and play instantly, no Spotify sign-in needed."
+    : "Link video đơn phát stream ngay (bỏ list/mix/radio), file tải nền về thư viện. Playlist thật mới hỏi chọn số bài. Link Spotify tự khớp sang YouTube để phát ngay, không cần đăng nhập Spotify."));
   var embedPlaying=false, lastAdvanceAt=0;
   function advance(auto){
     var now=Date.now(); if(now-lastAdvanceAt<1200)return; lastAdvanceAt=now;
-    if(auto&&repeat===2){var t=currentTrack();if(t&&t.url){audio.currentTime=0;audio.play().catch(function(){});}return;}
-    var pool=visibleTracks().length?visibleTracks():tracks.filter(function(x){return x.url;});
-    pool=pool.filter(function(x){return x.url;});
+    if(auto&&repeat===2){var t=currentTrack();if(t&&t.source==="spotify"){playTrack(t.id,true);}else if(t&&t.url){audio.currentTime=0;audio.play().catch(function(){});}return;}
+    var pool=visibleTracks().length?visibleTracks():tracks;
+    pool=pool.filter(function(x){return x.url||x.source==="spotify";});
     var idx=pool.findIndex(function(x){return x.id===currentId;});
     if(auto&&!shuffle&&repeat===0&&idx>=pool.length-1){renderNow();return;}
     step(1);
@@ -284,12 +274,6 @@
         api("musicAddToPlaylist",{playlistId:pl.id,trackId:t.id}).then(function(r){applyState(r);setStatus(r.message);}).catch(function(e){setStatus(e.message);});
       });
       item.appendChild(thumb); item.appendChild(grow); item.appendChild(play);
-      if (t.source === "spotify" && t.sourceUrl) {
-        var openSp = el("button", "mb-icon", "↗"); openSp.type="button";
-        openSp.title = lang==="en" ? "Open in Spotify" : "Mở trong Spotify";
-        openSp.addEventListener("click", function(){ window.open(t.sourceUrl, "_blank"); });
-        item.appendChild(openSp);
-      }
       item.appendChild(fav); item.appendChild(addPl); item.appendChild(del);
       list.appendChild(item);
     });
@@ -303,10 +287,7 @@
     var t = tracks.find(function (x) { return x.id === id; });
     if (!t) return;
     if (!t.url) {
-      if (t.source === "spotify" && t.sourceUrl) {
-        setStatus(lang==="en"?"Spotify has DRM — opening Spotify to play.":"Spotify có DRM — đang mở Spotify để phát.");
-        window.open(t.sourceUrl, "_blank"); return;
-      }
+      if (t.source === "spotify" && t.sourceUrl) { setStatus(lang==="en"?"Matching Spotify track to YouTube…":"Đang khớp bài Spotify sang YouTube…",0); importUrlFlow(t.sourceUrl); return; }
       if (t.sourceUrl) { importUrlFlow(t.sourceUrl); return; }
       setStatus(lang==="en"?"This track has no local file yet.":"Bài này chưa có file local."); return;
     }
@@ -323,11 +304,12 @@
       return;
     }
     var ct=currentTrack();
+    if (ct && ct.source==="spotify") { playTrack(ct.id,true); return; }
     if (ct && !ct.url) { playTrack(ct.id,true); return; }
     if (audio.paused) audio.play().catch(function () {}); else audio.pause();
   }
   function step(dir) {
-    var pool = (visibleTracks().length ? visibleTracks() : tracks).filter(function(t){return t.url;});
+    var pool = (visibleTracks().length ? visibleTracks() : tracks).filter(function(t){return t.url||t.source==="spotify";});
     if (!pool.length) return;
     var idx = pool.findIndex(function (t) { return t.id === currentId; });
     var next;
@@ -388,6 +370,13 @@
     if (!previewItems.length) return;
     previewBox.appendChild(el("p", "mb-note",
       T.choose + " (" + previewItems.length + ")" + (previewTitle ? " — " + previewTitle : "")));
+    var plNameRow=el("div","mb-row"); plNameRow.style.marginTop="8px";
+    var plName=el("input","mb-input"); plName.value=previewTitle||""; plName.placeholder=lang==="en"?"Playlist name in library":"Tên playlist trong thư viện";
+    plName.setAttribute("aria-label",plName.placeholder);
+    var selAll=el("button","mb-action ghost",lang==="en"?"Select all":"Chọn tất cả"); selAll.type="button";
+    var selNone=el("button","mb-action ghost",lang==="en"?"Select none":"Bỏ chọn"); selNone.type="button";
+    plNameRow.appendChild(plName); plNameRow.appendChild(selAll); plNameRow.appendChild(selNone);
+    previewBox.appendChild(plNameRow);
     var checks = [];
     var listEl = el("div", "mb-list");
     previewItems.forEach(function (item, i) {
@@ -410,19 +399,28 @@
     ["mp3", "m4a"].forEach(function (f) {
       var o = el("option", null, f.toUpperCase()); o.value = f; format.appendChild(o);
     });
-    var importBtn = el("button", "mb-action", T.importSel); importBtn.type = "button";
+    var importBtn = el("button", "mb-action", ""); importBtn.type = "button";
+    function syncImportLabel(){var n=checks.filter(function(c){return c.checked;}).length;
+      importBtn.textContent=(lang==="en"?"Import playlist":"Import playlist")+" ("+n+")"; importBtn.disabled=!n;}
+    checks.forEach(function(c){c.addEventListener("change",syncImportLabel);});
+    selAll.addEventListener("click",function(){checks.forEach(function(c){c.checked=true;});syncImportLabel();});
+    selNone.addEventListener("click",function(){checks.forEach(function(c){c.checked=false;});syncImportLabel();});
+    syncImportLabel();
     importBtn.addEventListener("click", function () {
       var chosen = previewItems.filter(function (_, i) { return checks[i].checked; });
       if (!chosen.length) { setStatus(T.choose); return; }
       importBtn.disabled = true;
-      api("musicImport", { items: chosen, format: format.value, playlistTitle: previewTitle })
+      setStatus(lang==="en"?"Importing playlist — first track plays right away…":"Đang import playlist — bài đầu phát ngay…",0);
+      api("musicImportPlaylist", { items: chosen, title: plName.value.trim()||previewTitle,
+        playlistId: savePl.value||null, downloadBackground: bgCheck.checked, format: format.value })
         .then(function (r) {
-          setStatus(r.message, r.started ? 0 : null);
-          if (r.started) pollImport(true);
-          if (r.needTools) pollTools(function () { importBtn.disabled = false; });
+          applyState(r); setStatus(r.message, r.background?0:null);
+          previewItems=[]; previewTitle=""; renderPreview(); urlInput.value="";
+          if(r.playlist){filter=r.playlist.id;renderFilters();renderList();}
+          if(r.track) playTrack(r.track.id,true);
+          if(r.background) pollImport(false);
         })
-        .catch(function (e) { setStatus(e.message); })
-        .finally(function () { if (!pollTimer) importBtn.disabled = false; });
+        .catch(function (e) { setStatus(e.message); syncImportLabel(); });
     });
     row.appendChild(format); row.appendChild(importBtn);
     previewBox.appendChild(row);
@@ -465,7 +463,7 @@
   function importUrlFlow(url) {
     saveBtn.disabled = true;
     var isSpotify=/open\.spotify\.com\/|spotify:(track|playlist|album):/.test(url);
-    setStatus(isSpotify ? (lang==="en"?"Saving Spotify link…":"Đang lưu link Spotify…")
+    setStatus(isSpotify ? (lang==="en"?"Matching Spotify to YouTube…":"Đang khớp Spotify sang YouTube…")
       : (lang==="en"?"Resolving stream — playing in a moment…":"Đang lấy stream — phát ngay đây…"), 0);
     api("musicImportUrl", { url: url, playlistId: savePl.value || null,
       downloadBackground: bgCheck.checked }).then(function (r) {
@@ -480,7 +478,7 @@
         if (r.background) pollImport(false);
       } else if (r.started) { urlInput.value=""; pollImport(true); }
       else if (r.needTools) { pollTools(function(){ importUrlFlow(url); }); }
-      else if (r.spotify) { urlInput.value=""; }
+      else if (r.spotify) { urlInput.value=""; if(r.track) playTrack(r.track.id,true); if(r.background) pollImport(false); }
     }).catch(function (e) { setStatus(e.message); })
       .finally(function () { saveBtn.disabled = false; });
   }
@@ -489,21 +487,26 @@
     if (!url) { setStatus(T.url); return; }
     importUrlFlow(url);
   });
-  previewBtn.addEventListener("click", function () {
+  function doPreview(playlistOnly) {
     var url = urlInput.value.trim();
-    if (!url) { setStatus(T.url); return; }
-    previewBtn.disabled = true;
-    setStatus(lang === "en" ? "Reading link with yt-dlp…" : "Đang đọc link bằng yt-dlp…", 0);
+    if (!url) { setStatus(lang==="en"?"Paste a YouTube/Spotify playlist link first.":"Dán link playlist YouTube/Spotify trước đã."); urlInput.focus(); return; }
+    if (playlistOnly && !/(open\.spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|album)\/|spotify:(playlist|album):|youtube\.com\/playlist|music\.youtube\.com\/playlist|[?&]list=|soundcloud\.com\/[^/]+\/sets\/)/.test(url)) {
+      setStatus(lang==="en"?"That is not a playlist link. Use Play now for a single track.":"Link này không phải playlist. Bài đơn thì bấm Phát ngay."); return;
+    }
+    previewBtn.disabled = true; importPlBtn.disabled = true;
+    setStatus(lang === "en" ? "Reading playlist…" : "Đang đọc playlist…", 0);
     api("musicPreview", { url: url }).then(function (r) {
       previewItems = r.items || [];
       previewTitle = r.kind === "playlist" ? r.title : "";
-      setStatus(r.saveOnly ? (lang==="en"?"Spotify has DRM: use Download & play to save the link and open Spotify.":"Spotify có DRM: bấm Tải về & phát để lưu link rồi mở Spotify.") : r.kind === "playlist"
-        ? (lang === "en" ? "Playlist: " : "Playlist: ") + r.title + " (" + r.total + ")"
+      setStatus(r.kind === "playlist"
+        ? (lang === "en" ? "Playlist: " : "Playlist: ") + r.title + " (" + r.total + (lang==="en"?" tracks) — choose tracks, then Import playlist.":" bài) — chọn bài rồi bấm Import playlist.")
         : r.title);
-      renderPreview();
+      box.classList.add("open"); renderPreview();
     }).catch(function (e) { setStatus(e.message); })
-      .finally(function () { previewBtn.disabled = false; });
-  });
+      .finally(function () { previewBtn.disabled = false; importPlBtn.disabled = false; });
+  }
+  previewBtn.addEventListener("click", function(){ doPreview(false); });
+  importPlBtn.addEventListener("click", function(){ doPreview(true); });
   urlInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter") saveBtn.click();
   });

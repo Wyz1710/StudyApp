@@ -391,7 +391,7 @@ body.sa-home .mb-face{height:178px;background:linear-gradient(180deg,#c2dccd,#9d
 .book{background-blend-mode:normal;filter:saturate(1.25) contrast(1.08)}
 .cozy-notebook{grid-template-columns:44% 52%}
 
-/* ===== ĐỒNG BỘ BẢN MUSE 2D (23/12): tường chàm, cửa sổ rèm, kệ tối dây đèn ===== */
+/* ===== ĐỒNG BỘ PHÒNG 2D (23/12): tường chàm, cửa sổ rèm, kệ tối dây đèn ===== */
 .cozy-home{background:
   radial-gradient(55% 45% at 80% 22%,rgba(255,190,110,.13),transparent 70%),
   linear-gradient(180deg,#26214a 0 72%,#1d183c 72% 73%,#6b4630 73% 74.2%,#7a5234 74.2%,#5d3f2a)}

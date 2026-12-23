@@ -360,7 +360,7 @@ async function start() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Phiên bền: đăng nhập Spotify trong app được giữ lại để embed phát đủ bài (Premium).
+      // Phiên bền cho dữ liệu web của app.
       partition: "persist:studyapp",
     },
   });
@@ -371,14 +371,6 @@ async function start() {
 
   // Link ngoài (http/https khác origin nội bộ) mở bằng trình duyệt hệ thống.
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    // Đăng nhập Spotify mở trong cửa sổ app, cùng partition để giữ phiên cho embed.
-    if (/^https:\/\/(accounts\.spotify\.com|open\.spotify\.com)\//i.test(target)
-        && /accounts\.spotify\.com\/login/i.test(target)) {
-      return { action: "allow", overrideBrowserWindowOptions: {
-        width: 520, height: 720, title: "Đăng nhập Spotify",
-        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: "persist:studyapp" },
-      } };
-    }
     if (/^https?:\/\//i.test(target)) shell.openExternal(target);
     return { action: "deny" };
   });

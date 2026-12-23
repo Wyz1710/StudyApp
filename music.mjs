@@ -227,14 +227,85 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
     source: String(e?.extractor_key ?? e?.extractor ?? ""),
   });
 
+
+  /* Spotify: chỉ lấy metadata công khai (embed page), không đăng nhập/embed phát.
+     Khớp sang YouTube bằng yt-dlp search rồi stream/tải bản khớp (nguyên lý riff). */
+  async function spotifyMetadata(det){
+    const res=await fetch(`https://open.spotify.com/embed/${det.type}/${det.id}`,{
+      headers:{"User-Agent":"Mozilla/5.0"},signal:AbortSignal.timeout(20000)});
+    if(!res.ok) throw new Error(`Không đọc được metadata Spotify (HTTP ${res.status}). Playlist/album cần ở chế độ công khai.`);
+    const html=await res.text();
+    const m=html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+    if(!m) throw new Error("Không đọc được metadata Spotify. Hãy kiểm tra link công khai.");
+    let entity; try{entity=JSON.parse(m[1])?.props?.pageProps?.state?.data?.entity;}catch{}
+    if(!entity) throw new Error("Metadata Spotify không có dữ liệu bài hát.");
+    const cover=entity.coverArt?.sources?.[0]?.url||entity.visualIdentity?.image?.[0]?.url||"";
+    const norm=(title,artist,durationMs,uri,thumb)=>({
+      spotifyId:String(uri||"").split(":").pop()||det.id,
+      title:String(title||"Không có tiêu đề").slice(0,300),
+      artist:String(artist||"").slice(0,200),
+      duration:durationMs?Math.round(durationMs/1000):null,
+      thumbnail:String(thumb||cover||""),
+      spotifyUrl:`https://open.spotify.com/track/${String(uri||"").split(":").pop()||det.id}`,
+    });
+    if(det.type==="track"||det.type==="episode"){
+      return {kind:"single",title:String(entity.title||entity.name||"Spotify").slice(0,300),
+        items:[norm(entity.title||entity.name,(entity.artists||[]).map(a=>a.name).join(", "),entity.duration,entity.uri)]};
+    }
+    const list=Array.isArray(entity.trackList)?entity.trackList:[];
+    if(!list.length) throw new Error("Playlist/album Spotify này không công khai danh sách bài.");
+    return {kind:"playlist",title:String(entity.title||entity.name||"Spotify playlist").slice(0,300),
+      total:list.length,
+      items:list.slice(0,MAX_IMPORT_TRACKS).map(t=>norm(t.title,t.subtitle,t.duration,t.uri))};
+  }
+  const normText=(x)=>String(x||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g," ").trim();
+  async function matchYouTube(meta){
+    const yd=await ensureYtDlp(); if(!yd.ok) throw new Error(yd.message);
+    const query=`ytsearch6:${meta.artist} ${meta.title} official audio`;
+    const r=await run(findTool("yt-dlp"),
+      ["--dump-single-json","--flat-playlist","--no-warnings","--skip-download",query],
+      {timeoutMs:90000});
+    if(r.code!==0) throw new Error(`Không tìm được bản khớp trên YouTube cho "${meta.title}".`);
+    let data; try{data=JSON.parse(r.out);}catch{throw new Error("Kết quả tìm YouTube không đọc được.");}
+    const entries=(data.entries||[]).filter(e=>e&&e.id);
+    if(!entries.length) throw new Error(`Không tìm thấy "${meta.title}" trên YouTube.`);
+    const titleN=normText(meta.title), artistN=normText(meta.artist.split(",")[0]);
+    const bad=/\b(live|cover|karaoke|remix|sped up|slowed|nightcore|instrumental|reaction)\b/;
+    const scored=entries.map(e=>{
+      const t=normText(e.title), ch=normText(e.channel||e.uploader);
+      let score=0;
+      if(t.includes(titleN))score+=50;
+      for(const w of titleN.split(" ")) if(w.length>2&&t.includes(w))score+=4;
+      if(artistN&&(t.includes(artistN)||ch.includes(artistN)))score+=30;
+      if(/official audio|official music video|topic/.test(t+" "+ch))score+=12;
+      if(bad.test(t)&&!bad.test(titleN))score-=35;
+      if(meta.duration&&e.duration){const d=Math.abs(e.duration-meta.duration);score+=d<=3?30:d<=8?20:d<=20?8:-Math.min(30,d/4);}
+      return {e,score};
+    }).sort((a,b)=>b.score-a.score);
+    const best=scored[0].e;
+    return {id:String(best.id),title:meta.title,artist:meta.artist,duration:meta.duration||best.duration||null,
+      thumbnail:meta.thumbnail||thumbOf(best),url:`https://www.youtube.com/watch?v=${best.id}`,
+      source:"youtube",spotifyUrl:meta.spotifyUrl,matchedTitle:String(best.title||"").slice(0,300)};
+  }
+  async function matchMany(items,concurrency=4,onItem=null){
+    const out=new Array(items.length); let i=0;
+    await Promise.all(Array.from({length:Math.min(concurrency,items.length)},async()=>{
+      while(i<items.length){const idx=i++;try{out[idx]=await matchYouTube(items[idx]);if(onItem)onItem(out[idx],idx);}catch{out[idx]=null;}}
+    }));
+    return out.filter(Boolean);
+  }
+
   async function preview(rawUrl) {
     let det=null; try{det=detectSource(rawUrl);}catch{}
     if(det && det.source==="spotify"){
-      const meta=await oembed(det.url,det.source);
-      return {kind:det.type==="track"?"single":"playlist",title:String(meta?.title||"Spotify").slice(0,300),
-        url:det.url,total:1,saveOnly:true,
-        items:[{id:det.id,title:String(meta?.title||"Spotify").slice(0,300),artist:String(meta?.author_name||"Spotify"),
-          duration:null,thumbnail:String(meta?.thumbnail_url||""),url:det.url,source:"spotify"}]};
+      const meta=await spotifyMetadata(det);
+      if(meta.kind==="playlist"){
+        return {kind:"playlist",title:meta.title,url:det.url,total:meta.total||meta.items.length,
+          items:meta.items.map(it=>({...it,id:it.spotifyId,url:it.spotifyUrl,source:"spotify"}))};
+      }
+      const matched=await matchMany(meta.items);
+      if(!matched.length) throw new Error("Không khớp được bài nào sang YouTube.");
+      return {kind:meta.kind,title:meta.title,url:det.url,total:1,items:matched};
     }
     // Link video đơn (kể cả kèm list/mix/radio/index) -> chỉ đúng 1 bài:
     // chuẩn hoá bỏ list, ép --no-playlist. Chỉ playlist thật (list không có
@@ -409,7 +480,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       kind: "file", title: item.title || basename(file), artist: item.artist ?? "",
       duration: item.duration ?? await probeDuration(join(FILES_DIR, file)),
       thumbnail: item.thumbnail ?? "", sourceUrl: item.url, source: item.source ?? "",
-      sourceId: item.id ?? "", playlist: playlistTitle ?? "", file, format: extname(file).slice(1),
+      sourceId: item.id ?? "", spotifyUrl: item.spotifyUrl ?? "", matchedTitle: item.matchedTitle ?? "", playlist: playlistTitle ?? "", file, format: extname(file).slice(1),
       size: statSync(join(FILES_DIR, file)).size, downloading: false,
     };
     let track;
@@ -529,7 +600,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       track = { id: randomUUID(), kind: "stream", title: item.title || "Không có tiêu đề",
         artist: item.artist ?? "", duration: item.duration ?? null,
         thumbnail: item.thumbnail ?? "", sourceUrl: item.url, source: item.source ?? "",
-        sourceId: item.id ?? "", playlist: "", file: "", format: "stream", size: 0,
+        sourceId: item.id ?? "", spotifyUrl: item.spotifyUrl ?? "", matchedTitle: item.matchedTitle ?? "", playlist: "", file: "", format: "stream", size: 0,
         favorite: false, downloading: false, addedAt: nowIso() };
       library.tracks.push(track);
     }
@@ -577,7 +648,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
   const trackView = (t) => ({ ...t,
     url: t.file ? `/music/files/${t.id}`
       : (t.sourceUrl && t.source !== "spotify" ? `/music/stream/${t.id}` : "") });
-  /* ---------- link Spotify (DRM, chỉ lưu/mở) / YouTube / SoundCloud (tải local) ---------- */
+  /* ---------- link Spotify (phát embed trong app)  / YouTube / SoundCloud (tải local) ---------- */
   function detectSource(raw){
     let u; try{u=new URL(String(raw??"").trim());}catch{throw new Error("Link không hợp lệ.");}
     const host=u.hostname.replace(/^www\.|^m\./,"");
@@ -652,7 +723,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
           ytdlpBundledVersion: YTDLP_VERSION, ffmpegBundledVersion: FFMPEG_VERSION,
           job: toolsJob },
         importJob,
-        note: "Dán link video đơn là phát stream ngay (proxy local), file tải nền về thư viện; playlist thật sẽ hỏi chọn số bài. Spotify có DRM nên chỉ lưu link. Chỉ nhập nội dung bạn có quyền sử dụng.",
+        note: "Dán link video đơn là phát stream ngay (proxy local), file tải nền về thư viện; playlist thật sẽ hỏi chọn số bài. Link Spotify được khớp sang YouTube để phát ngay, không cần đăng nhập Spotify. Chỉ nhập nội dung bạn có quyền sử dụng.",
       };
     },
     async musicEnsureTools() {
@@ -669,13 +740,75 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       return startImport({ items: args.items, format: args.format, playlistId: args.playlistId || null,
         playlistTitle: typeof args.playlistTitle === "string" ? args.playlistTitle.slice(0, 300) : "" });
     },
+    async musicImportPlaylist(args) {
+      const items=(Array.isArray(args.items)?args.items:[]).slice(0,MAX_IMPORT_TRACKS)
+        .filter(i=>i&&typeof i.title==="string"&&i.title);
+      if(!items.length) throw new Error("Chưa chọn bài nào để import playlist.");
+      const title=String(args.title||"Playlist nhập").slice(0,120);
+      const wantBg=args.downloadBackground!==false;
+      const isSpotifyItem=(i)=>i.source==="spotify"||/open\.spotify\.com/.test(i.url||i.spotifyUrl||"");
+      const toMeta=(i)=>({title:i.title,artist:i.artist||"",duration:i.duration||null,
+        thumbnail:i.thumbnail||"",spotifyUrl:i.spotifyUrl||i.url||""});
+      // Bài đầu: khớp/tạo stream ngay để phát, không chờ cả playlist.
+      const firstItem=isSpotifyItem(items[0])?await matchYouTube(toMeta(items[0])):items[0];
+      const firstTrack=ensureStreamTrack(firstItem,null);
+      const playlist=addTrackToPlaylist(firstTrack,args.playlistId?"":title,args.playlistId||null);
+      saveLibrary();
+      const addItem=(item)=>{
+        const t=ensureStreamTrack(item,null);
+        if(playlist)addTrackToPlaylist(t,"",playlist.id);
+        if(wantBg&&!t.file){t.downloading=true;
+          enqueueBackground([{item,format:"mp3",playlistTitle:"",playlistId:playlist?playlist.id:null}]);}
+        saveLibrary(); return t;
+      };
+      if(wantBg&&!firstTrack.file){firstTrack.downloading=true;saveLibrary();
+        enqueueBackground([{item:firstItem,format:"mp3",playlistTitle:"",playlistId:playlist?playlist.id:null}]);}
+      const rest=items.slice(1);
+      const restSpotify=rest.filter(isSpotifyItem), restDirect=rest.filter(i=>!isSpotifyItem(i));
+      for(const item of restDirect) addItem(item);
+      if(restSpotify.length){
+        matchMany(restSpotify.map(toMeta),4,(item)=>addItem(item)).catch(()=>{});
+      }
+      return {started:true,background:wantBg||restSpotify.length>0,...stateView(),
+        track:trackView(firstTrack),playlist,
+        message:`Đã import playlist "${title}" (${items.length} bài đã chọn): phát stream ngay bài đầu${restSpotify.length?", đang khớp các bài Spotify còn lại sang YouTube ở nền":""}${wantBg?", tải nền về thư viện":""}.`};
+    },
     async musicImportStatus() { return { importJob, ...stateView() }; },
     async musicImportUrl(args) {
       const det = detectSource(args.url);
       if (det.source === "spotify") {
-        const { track, playlist } = await saveLink(args.url, args.playlistId || null);
-        return { started: false, spotify: true, ...stateView(), track: trackView(track), playlist,
-          message: `Đã lưu link Spotify "${track.title}". Spotify có DRM nên app không tải file; bấm Mở trong Spotify / đăng nhập Spotify để nghe đủ bài.` };
+        const meta = await spotifyMetadata(det);
+        const first = await matchYouTube(meta.items[0]);
+        // Bài Spotify cũ dạng link: chuyển tại chỗ thành bản khớp YouTube, giữ id/yêu thích/playlist.
+        let track = library.tracks.find(t=>t.sourceUrl===det.url);
+        if (track && !track.file) {
+          Object.assign(track,{kind:"stream",title:first.title,artist:first.artist,duration:first.duration,
+            thumbnail:first.thumbnail||track.thumbnail,sourceUrl:first.url,source:"youtube",sourceId:first.id,
+            spotifyUrl:meta.items[0].spotifyUrl,matchedTitle:first.matchedTitle,format:"stream",downloading:false});
+          saveLibrary();
+        } else track = ensureStreamTrack(first, args.playlistId || null);
+        let playlist=null;
+        if (meta.kind==="playlist") playlist=addTrackToPlaylist(track,args.playlistId?"":meta.title,args.playlistId||null);
+        else if (args.playlistId) playlist=addTrackToPlaylist(track,"",args.playlistId);
+        saveLibrary();
+        const wantBg=args.downloadBackground!==false;
+        if (wantBg && !track.file) { track.downloading=true; saveLibrary();
+          enqueueBackground([{item:first,format:"mp3",playlistTitle:meta.kind==="playlist"&&!args.playlistId?meta.title:"",playlistId:args.playlistId||null}]); }
+        if (meta.kind==="playlist" && meta.items.length>1) {
+          // Khớp các bài còn lại ở nền, xong bài nào vào thư viện/playlist bài đó.
+          matchMany(meta.items.slice(1),4,(item)=>{
+            const t=ensureStreamTrack(item,null);
+            if(playlist) addTrackToPlaylist(t,"",playlist.id);
+            if(wantBg&&!t.file){t.downloading=true;
+              enqueueBackground([{item,format:"mp3",playlistTitle:"",playlistId:playlist?playlist.id:null}]);}
+            saveLibrary();
+          }).catch(()=>{});
+        }
+        return { started:false, spotify:true, background:wantBg||meta.kind==="playlist",
+          ...stateView(), track:trackView(track), playlist,
+          message: meta.kind==="playlist"
+            ? `Đã nhập playlist Spotify "${meta.title}": phát ngay bài đầu, đang khớp ${meta.items.length} bài sang YouTube ở nền.`
+            : `Đã khớp "${first.title}" sang YouTube — phát ngay${wantBg?", đang tải nền về thư viện":""}.` };
       }
       const pv = await preview(args.url);
       if (pv.saveOnly) throw new Error("Nguồn này chỉ lưu link được.");

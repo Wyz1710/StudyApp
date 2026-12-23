@@ -1,0 +1,299 @@
+/* StudyApp design system v1.5.2 — nạp cuối cùng, chuẩn hoá mọi màn hình.
+   6 màu token: ink, paper, night, ember, sage, danger (tint suy ra từ chúng).
+   2 font: Be Vietnam Pro (giao diện) + Caveat (chỉ lời chào/vở trang chủ).
+   Code dùng mono hệ thống. Spacing theo thang 4/8. Tương phản chữ ≥ 4.5:1:
+   ink/paper 15.0 · dim/paper 6.9 · trắng/ember 5.3 · paper/night 13.3 ·
+   muted/night 9.0 · trắng/danger 6.5 · sage/paper 5.9.
+   Điểm nhấn thị giác duy nhất: phòng cozy trang chủ. Màn học yên tĩnh. */
+:root{
+  --ink:#23201B; --paper:#FBF6EA; --night:#1B2138;
+  --ember:#B44A1F; --sage:#2F6B45; --danger:#B3261E;
+  --dim:#5C5546;                       /* tint của ink trên paper */
+  --line:#DDD2BC;                      /* tint của ink trên paper */
+  --paper-2:#F3EAD8;                   /* tint của paper */
+  --night-text:#F3EAD8; --night-dim:#C9C2B4;
+  --bg:var(--night); --surface:var(--paper); --surface2:var(--paper-2);
+  --text:var(--ink); --border:var(--line); --accent:var(--ember);
+  --on-accent:#FFFFFF; --red:var(--danger); --green:var(--sage);
+  --amber:var(--ember); --ink-text:var(--night-text); --radius:12px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px; --s7:48px;
+  --font-ui:"Be Vietnam Pro",system-ui,sans-serif;
+  --font-hand:"Caveat","Be Vietnam Pro",cursive;
+  --statusbar-h:44px;
+}
+html,body{font-family:var(--font-ui)}
+body{padding-bottom:var(--statusbar-h)}
+::selection{background:color-mix(in srgb,var(--ember) 28%,var(--paper));color:var(--ink)}
+
+/* Focus nhìn thấy rõ ở mọi nơi, cả nền sáng lẫn nền tối */
+:focus-visible{outline:2px solid var(--ember);outline-offset:2px;border-radius:4px}
+aside :focus-visible,.sa-statusbar :focus-visible{outline-color:var(--paper);box-shadow:0 0 0 4px var(--ember)}
+
+/* Giảm chuyển động theo hệ thống */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;
+    transition-duration:.01ms !important;scroll-behavior:auto !important}
+}
+
+/* Bỏ eyebrow all-caps: nhãn phụ là chữ thường, cùng font giao diện */
+.mono-label{font-family:var(--font-ui);font-size:13px;font-weight:600;
+  letter-spacing:0;text-transform:none;color:var(--dim)}
+.uppercase{text-transform:none !important;letter-spacing:0 !important}
+.font-mono{font-family:var(--font-ui) !important}
+pre,code,kbd{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace !important}
+
+/* ---------- Màn học: yên tĩnh, nhất quán ---------- */
+aside{background:var(--night) !important;border-color:color-mix(in srgb,var(--night) 70%,var(--paper)) !important;
+  color:var(--night-text);backdrop-filter:none}
+aside h1{color:var(--night-text)}
+aside nav button{color:var(--night-dim) !important;border-radius:8px !important;font-weight:500}
+aside nav button:hover{background:color-mix(in srgb,var(--night) 82%,var(--paper)) !important;
+  border-color:transparent !important;color:var(--night-text) !important}
+aside nav button[aria-current="page"]{background:var(--ember) !important;border-color:var(--ember) !important;
+  color:#FFFFFF !important;box-shadow:none;font-weight:700}
+main{background:var(--paper) !important;border:1px solid var(--line) !important;
+  border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.35);
+  margin-top:var(--s4);margin-bottom:var(--s5)}
+.cozy-module::before{content:none !important}          /* bỏ emoji trang trí từng module */
+.cozy-module[data-module] .soft-card{background:#FFFFFF;border:1px solid var(--line);border-radius:12px;
+  box-shadow:none;transform:none}
+.cozy-module[data-module] .soft-card{border-left:1px solid var(--line);border-top:1px solid var(--line)}
+.cozy-module[data-module="settings"] .soft-card{background:#FFFFFF;color:var(--ink)}
+.cozy-module[data-module="settings"] .soft-card .text-\[var\(--dim\)\]{color:var(--dim) !important}
+.cozy-module[data-module="exercises"] pre,.cozy-module[data-module="exercises"] textarea{
+  background:var(--night) !important;color:var(--night-text) !important;border:1px solid var(--night);border-radius:8px}
+.soft-card{background:#FFFFFF;border:1px solid var(--line);border-radius:12px;box-shadow:none}
+input,select,textarea{background:#FFFFFF;color:var(--ink);border-color:var(--line)}
+input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}
+
+/* ---------- Modal: nền mờ tối rõ, hộp giấy tương phản ---------- */
+[role="dialog"]{background:rgba(27,33,56,.62) !important;backdrop-filter:blur(2px);z-index:80}
+[role="dialog"]>div{background:var(--paper) !important;color:var(--ink) !important;
+  border:1px solid var(--line) !important;border-radius:16px !important;
+  box-shadow:0 24px 64px rgba(0,0,0,.55) !important}
+
+/* ---------- Một hàng trạng thái duy nhất ở đáy ---------- */
+.sa-statusbar{position:fixed;left:0;right:0;bottom:0;height:var(--statusbar-h);z-index:70;
+  display:flex;align-items:center;gap:var(--s3);padding:0 var(--s4);
+  background:var(--night);color:var(--night-text);
+  border-top:1px solid color-mix(in srgb,var(--night) 65%,var(--paper));
+  font-family:var(--font-ui);font-size:13px}
+.sa-statusbar .sa-ai-badge{position:static !important;max-width:min(420px,44vw);
+  background:transparent !important;color:var(--night-text) !important;border:0 !important;
+  border-radius:0;box-shadow:none;padding:0;font-family:var(--font-ui);font-size:13px;font-weight:600}
+.sa-statusbar .sa-ai-badge[data-state="active"]{border-left:0 !important;color:var(--night-text) !important}
+.sa-statusbar .sa-ai-badge[data-state="error"]{border-left:0 !important;color:#F2B8B5 !important}
+.sa-statusbar .sa-version-btn{position:static !important;margin-left:auto;max-width:min(320px,40vw);
+  background:transparent;color:var(--night-dim);border:1px solid color-mix(in srgb,var(--night) 55%,var(--paper));
+  border-radius:8px;padding:var(--s1) var(--s3);font-family:var(--font-ui);font-size:12.5px;cursor:pointer}
+.sa-statusbar .sa-version-btn:hover{color:var(--night-text);border-color:var(--paper)}
+.sa-statusbar #music-show{position:static !important;display:none;width:36px;height:36px;flex:none;
+  border-radius:8px;border:1px solid color-mix(in srgb,var(--night) 55%,var(--paper));
+  background:transparent;color:var(--night-text);font-size:16px;cursor:pointer}
+/* Toast tiến trình + hộp cập nhật: xếp chồng ngay trên hàng trạng thái, góc phải */
+.sa-ai-progress{left:var(--s4) !important;right:auto !important;bottom:calc(var(--statusbar-h) + var(--s3)) !important;
+  z-index:71;background:var(--paper) !important;color:var(--ink) !important;
+  border:1px solid var(--line) !important;border-left:4px solid var(--ember) !important;
+  border-radius:12px;padding:var(--s3) var(--s4);font-family:var(--font-ui);font-size:13.5px;font-weight:600;
+  box-shadow:0 16px 40px rgba(0,0,0,.45)}
+.sa-update{right:var(--s4) !important;bottom:calc(var(--statusbar-h) + var(--s3)) !important;z-index:72;
+  background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:16px;
+  box-shadow:0 24px 64px rgba(0,0,0,.55);padding:var(--s5);font-family:var(--font-ui)}
+.sa-update-tag{font-family:var(--font-ui);font-size:12px;letter-spacing:0;color:var(--ember);border-color:var(--ember);border-radius:6px}
+.sa-btn{border-radius:8px;border:1px solid var(--ink);padding:var(--s2) var(--s4);font-weight:600}
+.sa-btn-main{background:var(--ember);border-color:var(--ember);color:#FFFFFF}
+.sa-btn-main:hover{background:color-mix(in srgb,var(--ember) 86%,var(--ink));border-color:transparent}
+.sa-btn-ghost{background:transparent;color:var(--ink)}
+/* Dock nhạc nằm trên hàng trạng thái, không đè lên nó */
+body #music-box{bottom:calc(var(--statusbar-h) + var(--s3)) !important}
+body.sa-home #music-box{bottom:calc(var(--statusbar-h) + var(--s3)) !important}
+
+/* ---------- Cài đặt AI: panel giấy đọc rõ trên tường tối ---------- */
+.sa-providers{margin-top:var(--s6)}
+.sa-providers h2{color:var(--night-text);font-size:20px}
+.sa-providers .sa-p-note{color:var(--night-dim)}
+.sa-speed,.sa-p-card{background:var(--paper);border:1px solid var(--line);border-radius:12px;color:var(--ink)}
+.sa-speed input{accent-color:var(--ember)}
+.sa-speed span,.sa-p-limits{color:var(--dim)}
+.sa-p-state{font-family:var(--font-ui);font-size:12px;letter-spacing:0;border:1px solid var(--dim);
+  border-radius:6px;color:var(--ink)}
+.sa-p-state[data-state="active"]{border-left:4px solid var(--sage)}
+.sa-p-state[data-state="error"]{border-left:4px solid var(--danger)}
+.sa-p-body input,.sa-p-body select{border:1px solid var(--line);border-radius:8px;background:#FFFFFF;color:var(--ink)}
+.sa-p-btn{border:1px solid var(--ink);border-radius:8px;color:var(--ink)}
+.sa-p-btn-main{background:var(--ember);border-color:var(--ember);color:#FFFFFF}
+.sa-order{border:1px dashed color-mix(in srgb,var(--night) 45%,var(--paper));border-radius:12px;
+  color:var(--night-text);background:color-mix(in srgb,var(--night) 88%,var(--paper))}
+.sa-order button{border:1px solid var(--night-dim);color:var(--night-text);border-radius:6px}
+
+/* Trang Cài đặt AI: một panel giấy yên tĩnh như màn học */
+.sa-ai-page{background:var(--paper);color:var(--ink);border:1px solid var(--line);
+  border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.35);
+  margin-top:var(--s4);margin-bottom:var(--s5);min-height:calc(100dvh - var(--statusbar-h) - 56px)}
+.sa-ai-page h1{color:var(--ink)}
+main h1,main h2{color:var(--ink)}
+.sa-ai-page .sa-providers h2{color:var(--ink)}
+.sa-ai-page .sa-providers .sa-p-note{color:var(--dim)}
+.sa-ai-page .sa-order{background:#FFFFFF;color:var(--ink);border-color:var(--dim)}
+.sa-ai-page .sa-order button{border-color:var(--dim);color:var(--ink)}
+
+/* ---------- Trang chủ: giữ phòng cozy, dọn chồng chéo ---------- */
+.cozy-pill-badge{background:var(--ember) !important;color:#FFFFFF !important}
+.book-due,.cozy-pill-badge{font-family:var(--font-ui)}
+@media (max-width:1100px){
+  .sa-statusbar .sa-ai-badge{max-width:38vw}
+  .sa-statusbar .sa-version-btn{max-width:34vw}
+}
+
+/* Vòng kiểm tra 1: hàng trạng thái hiện cả trên trang chủ, VI/EN vào hàng */
+.sa-statusbar .sa-ai-badge,.sa-statusbar .sa-version-btn{display:block !important}
+.sa-statusbar .home-lang{position:static !important;display:flex !important;flex:none;
+  border:1px solid color-mix(in srgb,var(--night) 55%,var(--paper)) !important;border-radius:8px;
+  overflow:hidden;background:transparent !important;box-shadow:none !important;
+  font-family:var(--font-ui) !important}
+.sa-statusbar .home-lang button{padding:var(--s1) var(--s3) !important;border:0 !important;
+  background:transparent;color:var(--night-dim) !important;font:600 12.5px var(--font-ui) !important;cursor:pointer}
+.sa-statusbar .home-lang button[aria-pressed="true"]{background:var(--ember) !important;color:#FFFFFF !important}
+main>div>h2,.sa-ai-page h1{font-size:28px;line-height:1.2}
+.cozy-shelf{padding-top:var(--s5)}
+body .sa-statusbar .sa-ai-badge,body .sa-statusbar .sa-version-btn{display:block !important}
+body .sa-statusbar .home-lang{position:static !important;top:auto;right:auto}
+
+/* ---------- Mật độ bố cục: dùng hết chiều ngang, bớt khoảng trống ---------- */
+div:has(>aside){max-width:none !important;width:100%}
+@media (min-width:1024px){
+  aside{width:216px !important}
+  aside nav button{padding:8px 10px !important;font-size:14px}
+  main{max-width:none !important;margin:12px 12px 12px 0;padding:20px 24px 104px !important;
+    min-height:calc(100dvh - var(--statusbar-h) - 24px)}
+  .sa-ai-page{max-width:none;margin:12px;padding:20px 24px 104px}
+}
+@media (max-width:1023px){
+  main{max-width:none !important;margin:8px;padding:16px 16px 104px !important}
+}
+main>div:first-child{margin-bottom:16px !important}
+.soft-card{padding:16px !important}
+.space-y-6>*+*{margin-top:16px !important}
+.space-y-5>*+*{margin-top:14px !important}
+.space-y-4>*+*{margin-top:12px !important}
+.gap-6{gap:16px !important}.gap-5{gap:14px !important}.gap-4{gap:12px !important}
+main h2{font-size:24px}
+/* Panel nhạc: cuộn trong panel, không tràn/che quá màn hình */
+body #music-box .mb-panel{max-height:calc(100dvh - var(--statusbar-h) - 132px);
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+body:not(.sa-home) #music-box{max-width:min(380px,calc(100vw - 20px))}
+
+/* ---------- v1.5.2 fix: khung kệ gỗ, decor căn hàng, bàn một lớp, hết viền đen ---------- */
+/* Workspace: main phủ kín tới mép trên/phải, không lộ nền đen */
+body:not(.sa-home){background:var(--paper)}
+div:has(>aside){background:var(--paper);align-items:stretch}
+@media (min-width:1024px){
+  main{margin:0 !important;border:0 !important;border-radius:0 !important;box-shadow:none;
+    min-height:calc(100dvh - var(--statusbar-h))}
+  .sa-ai-page{margin:0;border:0;border-radius:0;box-shadow:none;
+    min-height:calc(100dvh - var(--statusbar-h))}
+}
+@media (max-width:1023px){
+  main{margin:0 !important;border:0 !important;border-radius:0 !important;box-shadow:none}
+}
+/* Trang chủ: tường chàm sáng rõ, không đen */
+body.sa-home{background:
+  radial-gradient(52% 42% at 82% 12%,rgba(255,150,70,.22),transparent 70%),
+  radial-gradient(46% 40% at 8% 26%,rgba(90,140,255,.18),transparent 70%),
+  linear-gradient(180deg,#232a4d,#2a2a4e 45%,#372c46) !important}
+/* Kệ: khung gỗ dày, sáng, thấy rõ vân + cạnh trong */
+.cozy-shelf{border:16px solid #7a5230 !important;border-radius:14px;padding-top:0;
+  background:radial-gradient(72% 48% at 50% 0%,rgba(255,196,120,.20),transparent 70%),
+    linear-gradient(180deg,#33365e,#2b2e52 55%,#252747) !important;
+  box-shadow:inset 0 0 0 3px #4e3319,inset 0 0 54px rgba(10,10,30,.45),
+    0 18px 40px rgba(0,0,0,.45),inset 0 3px 0 rgba(255,224,175,.5)}
+.shelf-frame{padding:24px 14px 0}
+.shelf-plank{height:16px !important;border-radius:3px;
+  background:repeating-linear-gradient(93deg,rgba(60,36,16,.16) 0 2px,transparent 2px 72px),
+    linear-gradient(180deg,#a97c4c,#7a5230 48%,#54371f) !important;
+  box-shadow:0 6px 12px rgba(0,0,0,.5),inset 0 2px 0 rgba(255,226,180,.65)}
+/* Decor: gom thành một cụm cân đối giữa phần kệ trống, đáy chạm ván.
+   Không dàn space-between (lải rải) và không ép mọi món cùng chiều cao:
+   món nằm ngang/thấp (mèo, chồng sách) giữ tỉ lệ tự nhiên cùng thang với decor đứng. */
+.shelf-decor{align-items:flex-end !important;justify-content:center !important;
+  gap:clamp(22px,3.2vw,44px);padding:0 18px;margin-left:6px}
+.shelf-decor svg{height:98px !important;width:auto !important;max-width:140px;flex:none;
+  align-self:flex-end}
+.shelf-decor svg[data-decor="cat"]{height:70px !important}
+.shelf-decor svg[data-decor="stack"]{height:76px !important}
+.shelf-decor svg[data-decor="crate"]{height:92px !important}
+.shelf-decor svg[data-decor="candle"]{height:86px !important}
+.shelf-decor svg[data-decor="clock"]{height:92px !important}
+@media (max-width:1100px){
+  .shelf-decor{gap:16px;padding:0 8px}
+  .shelf-decor svg{height:82px !important}
+  .shelf-decor svg[data-decor="cat"]{height:58px !important}
+  .shelf-decor svg[data-decor="stack"]{height:64px !important}
+}
+.shelf-books{align-items:flex-end}
+/* Bàn một lớp: bỏ lớp gỗ lòi dưới/sang hai bên, vở phẳng một bóng */
+.home-desk{display:block !important;left:26px;right:26px;bottom:14px;height:234px;
+  border-radius:14px;border:1px solid #54371f;
+  background:repeating-linear-gradient(93deg,rgba(60,36,16,.14) 0 2px,transparent 2px 90px),
+    linear-gradient(180deg,#8a5f38,#77512e 55%,#644226);
+  box-shadow:inset 0 2px 0 rgba(255,220,170,.35),0 16px 36px rgba(0,0,0,.45)}
+.cozy-notebook{margin:6px 358px 0 26px !important;
+  box-shadow:0 14px 30px rgba(0,0,0,.45),inset 0 1px 0 #fff !important}
+body.sa-home #music-box{bottom:calc(var(--statusbar-h) + 14px) !important;right:26px}
+@media (max-width:1100px){.cozy-notebook{margin:0 !important}}
+
+/* ---------- Thanh scroll toàn app: mảnh, bo tròn, gỗ/chàm theo theme ----------
+   Electron/Chromium dùng ::-webkit-scrollbar; scrollbar-color/width cho chuẩn khác.
+   Thumb có viền trong suốt (background-clip) nên trông như viên gỗ nổi trên rãnh,
+   hover đậm + rõ, active chuyển ember. Nền tối (sidebar/panel nhạc/trang chủ/
+   code) dùng thumb gỗ sáng để vẫn thấy trên chàm. */
+:root{
+  --scroll-thumb:#966F42;            /* gỗ sáng trên giấy */
+  --scroll-thumb-hover:#7A5230;      /* gỗ đậm khi hover */
+  --scroll-thumb-night:rgba(243,234,216,.34);
+  --scroll-thumb-night-hover:#C49A68;
+}
+*{scrollbar-width:thin;scrollbar-color:var(--scroll-thumb) transparent}
+*::-webkit-scrollbar{width:12px;height:12px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{
+  background:var(--scroll-thumb);border-radius:99px;
+  border:2px solid transparent;background-clip:padding-box;
+  min-height:44px;min-width:44px}
+*::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover);
+  border:2px solid transparent;background-clip:padding-box}
+*::-webkit-scrollbar-thumb:active{background:var(--ember);
+  border:2px solid transparent;background-clip:padding-box}
+*::-webkit-scrollbar-corner{background:transparent}
+*::-webkit-scrollbar-button{display:none;width:0;height:0}
+/* Vùng nền chàm/tối: sidebar, panel + dock nhạc, trang chủ, tìm kiếm, code */
+aside,aside *,#music-box,#music-box *,body.sa-home,body.sa-home *,
+.cozy-search-results,.sa-statusbar,
+.cozy-module[data-module="exercises"] pre,
+.cozy-module[data-module="exercises"] textarea{
+  scrollbar-color:var(--scroll-thumb-night) transparent}
+aside::-webkit-scrollbar-thumb,aside *::-webkit-scrollbar-thumb,
+#music-box::-webkit-scrollbar-thumb,#music-box *::-webkit-scrollbar-thumb,
+body.sa-home::-webkit-scrollbar-thumb,body.sa-home *::-webkit-scrollbar-thumb,
+.cozy-search-results::-webkit-scrollbar-thumb,
+.cozy-module[data-module="exercises"] pre::-webkit-scrollbar-thumb,
+.cozy-module[data-module="exercises"] textarea::-webkit-scrollbar-thumb{
+  background:var(--scroll-thumb-night);
+  border:2px solid transparent;background-clip:padding-box}
+aside::-webkit-scrollbar-thumb:hover,aside *::-webkit-scrollbar-thumb:hover,
+#music-box::-webkit-scrollbar-thumb:hover,#music-box *::-webkit-scrollbar-thumb:hover,
+body.sa-home::-webkit-scrollbar-thumb:hover,body.sa-home *::-webkit-scrollbar-thumb:hover,
+.cozy-search-results::-webkit-scrollbar-thumb:hover,
+.cozy-module[data-module="exercises"] pre::-webkit-scrollbar-thumb:hover,
+.cozy-module[data-module="exercises"] textarea::-webkit-scrollbar-thumb:hover{
+  background:var(--scroll-thumb-night-hover);
+  border:2px solid transparent;background-clip:padding-box}
+aside::-webkit-scrollbar-thumb:active,aside *::-webkit-scrollbar-thumb:active,
+#music-box::-webkit-scrollbar-thumb:active,#music-box *::-webkit-scrollbar-thumb:active,
+body.sa-home::-webkit-scrollbar-thumb:active,body.sa-home *::-webkit-scrollbar-thumb:active{
+  background:var(--ember);border:2px solid transparent;background-clip:padding-box}
+/* Panel nhạc + modal: thanh mảnh hơn nữa, không chiếm chỗ nội dung */
+#music-box .mb-panel::-webkit-scrollbar,
+[role="dialog"] *::-webkit-scrollbar{width:8px;height:8px}
+#music-box .mb-panel::-webkit-scrollbar-thumb,
+[role="dialog"] *::-webkit-scrollbar-thumb{border-width:2px}

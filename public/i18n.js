@@ -123,7 +123,7 @@
     ["Ví dụ: Hash table và xử lý collision","e.g. Hash table and collision handling"],
     // cài đặt AI / provider
     ["Chọn AI","Choose AI"],["AI tạo nội dung","Content-generating AI"],
-    ["Chọn AI tích hợp hoặc Gemini API (key tự nhập) cho mọi môn.","Choose the built-in AI or Gemini API (your own key) for all subjects."],
+    ["Chọn Ollama chạy trên máy, Gemini API hoặc nhà cung cấp dự phòng cho mọi môn.","Choose local Ollama, Gemini API, or a fallback provider for all subjects."],
     ["Generate · Hỏi đáp · Feynman · OCR","Generate · Q&A · Feynman · OCR"],
     ["Gemini lỗi thì dùng AI dự phòng","Use fallback AI if Gemini fails"],["Ưu tiên tốc độ","Prioritize speed"],
     ["Thêm provider free để dự phòng khi Gemini hết quota. Key lưu riêng trên máy này, hiện dạng che, không nằm trong backup.","Add free providers as fallback when Gemini runs out of quota. Keys are stored only on this machine, shown masked, and never in backups."],
@@ -167,7 +167,7 @@
     ["sớm hơn","earlier"],["muộn hơn","later"],["đúng lịch","on schedule"],["CHƯA XONG","NOT DONE"],
     ["Đã lưu","Saved"],["Đã tạo","Created"],["Đã thêm","Added"],["Đã xóa","Deleted"],["Đã nhập","Imported"],
     ["Không tìm thấy","Not found"],["Không có","None"],["Hãy thử lại","Please try again"],["thử lại…","retrying…"],
-    ["ĐANG ACTIVE","ACTIVE"],["ĐÃ LƯU KEY — CHƯA CHỌN","KEY SAVED — NOT SELECTED"],["CHƯA CÓ KEY","NO KEY YET"],
+    ["Đang dùng","In use"],["Đã lưu key — chưa chọn","Key saved — not selected"],["Chưa có key","No key yet"],
     ["KEY LỖI","KEY ERROR"],["đã lưu trên máy này","saved on this machine"],["Kiểm tra gần nhất","Last check"],
     ["Kết nối thành công","Connection successful"],["hết quota","out of quota"],["đã chuyển","switched to"],
     ["dùng bản cache, không gọi AI lại","using the cached version, AI not called again"],

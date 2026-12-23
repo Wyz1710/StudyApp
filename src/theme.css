@@ -27,20 +27,21 @@
 */
 :root {
   color-scheme: light;
-  --bg: #f6f5f0;
-  --surface: #fffefb;
-  --surface2: #efeee7;
-  --text: #1a1917;
-  --dim: #73706a;
-  --border: #d8d5cb;
-  --accent: #c1272d;
+  /* Token v1.5.2 — đồng bộ với public/design.css (6 màu) */
+  --bg: #1B2138;
+  --surface: #FBF6EA;
+  --surface2: #F3EAD8;
+  --text: #23201B;
+  --dim: #5C5546;
+  --border: #DDD2BC;
+  --accent: #B44A1F;
   --on-accent: #ffffff;
-  --ink: #efeee7;
-  --ink-text: #1a1917;
-  --amber: #73706a;
-  --red: #c1272d;
-  --green: #1a1917;
-  --radius: 6px;
+  --ink: #1B2138;
+  --ink-text: #F3EAD8;
+  --amber: #B44A1F;
+  --red: #B3261E;
+  --green: #2F6B45;
+  --radius: 12px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface2);
   --space-muted: var(--dim);
@@ -100,11 +101,11 @@
 
 /* nhãn mono kiểu sổ tay */
 .mono-label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--dim);
 }
 

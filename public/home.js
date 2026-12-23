@@ -307,16 +307,12 @@
     // VI/EN: trong topbar ở trang chủ, cố định góc khi ở màn khác.
     var langWrap = document.querySelector('[aria-label="Language / Ngôn ngữ"]') || langWrapRef;
     if (langWrap) langWrapRef = langWrap;
-    var topActions = home && home.querySelector(".cozy-top-actions");
     if (langWrap) {
       langWrap.classList.add("home-lang");
       langWrap.removeAttribute("style");
-      if (topActions && langWrap.parentNode !== topActions) {
-        topActions.insertBefore(langWrap, topActions.firstChild);
-      } else if (!home && langWrap.parentNode !== document.body) {
-        document.body.appendChild(langWrap);
-        langWrap.style.cssText = "position:fixed;top:10px;right:12px;z-index:9999";
-      }
+      // VI/EN nằm trong hàng trạng thái đáy cùng badge/version/dock.
+      var bar = document.querySelector(".sa-statusbar");
+      if (bar && langWrap.parentNode !== bar) bar.appendChild(langWrap);
     }
     if (!home) return;
 
@@ -400,6 +396,7 @@
           decor.querySelectorAll("svg").forEach(function (n) { n.remove(); });
           want.forEach(function (k) {
             var holder = el("span", null, DECOR[k]);
+            holder.firstChild.setAttribute("data-decor", k);
             decor.appendChild(holder.firstChild);
           });
         }

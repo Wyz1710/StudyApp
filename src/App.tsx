@@ -97,14 +97,14 @@ export function App() {
           <aside className="border-b border-[var(--border)] bg-[var(--surface)] lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:border-b-0 lg:border-r">
             <div className="px-4 pb-2 pt-safe lg:pt-5">
               <button type="button" onClick={() => setCourseId(null)}
-                className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wider text-[var(--dim)] transition hover:text-[var(--accent)]">
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--dim)] transition hover:text-[var(--accent)]">
                 <ArrowLeft size={16} /> Môn học
               </button>
               <div className="mt-3 flex items-center gap-3 px-2">
                 <CourseAvatar name={course.name} size="sm" />
                 <div className="min-w-0">
                   <h1 className="truncate font-extrabold leading-tight tracking-tight">{course.name}</h1>
-                  <p className="truncate font-mono text-[11px] uppercase tracking-wider text-[var(--dim)]">
+                  <p className="truncate text-[12px] text-[var(--night-dim,#C9C2B4)]">
                     {[course.code, `${course.materialCount} tài liệu`].filter(Boolean).join(" · ")}
                   </p>
                 </div>
@@ -128,9 +128,8 @@ export function App() {
             </nav>
           </aside>
           <main data-module={module} className="cozy-module mx-auto w-full min-w-0 max-w-[1080px] flex-1 px-4 py-6 pb-safe-offset-24 sm:px-7 lg:py-8">
-            <div className="mb-7 border-b-2 border-[#1a1917] pb-3">
-              <p className="mono-label">{course.code || "Môn học"} — {String(MODULES.findIndex((m) => m.id === module) + 1).padStart(2, "0")}/{String(MODULES.length).padStart(2, "0")}</p>
-              <h2 className="mt-1 text-[30px] font-black leading-none tracking-tight">
+            <div className="mb-7 border-b border-[var(--border)] pb-3">
+              <h2 className="text-[28px] font-extrabold leading-tight tracking-tight">
                 {MODULES.find((m) => m.id === module)?.label}
               </h2>
             </div>
@@ -1051,7 +1050,7 @@ function CourseSettings({ course, notify, onDeleted, onOpenAi }: {
       <div className="soft-card flex flex-wrap items-center justify-between gap-3 p-5">
         <div>
           <h3 className="font-bold">AI tạo nội dung</h3>
-          <p className="mt-0.5 text-sm text-[var(--dim)]">Chọn AI tích hợp hoặc Gemini API (key tự nhập) cho mọi môn.</p>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">Chọn Ollama chạy trên máy, Gemini API hoặc nhà cung cấp dự phòng cho mọi môn.</p>
         </div>
         <button type="button" className={btnGhost} onClick={onOpenAi}>
           <Sparkles size={16} /> Cài đặt AI
@@ -1086,15 +1085,15 @@ function AiSettingsPage({ notify, onBack, refresh }: {
   const settingsQ = useQuery({ queryKey: ["ai-settings"], queryFn: () => api.getAiSettings({}) });
   const data = settingsQ.data;
   return (
-    <OneScreen maxWidth="48rem" className="px-4 pt-8 sm:px-6 lg:pt-12">
+    <OneScreen maxWidth="52rem" className="sa-ai-page px-4 pt-6 sm:px-8 lg:pt-8">
       <OneScreen.Fill scroll>
         <button type="button" onClick={onBack}
-          className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wider text-[var(--dim)] transition hover:text-[var(--accent)]">
+          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--dim)] transition hover:text-[var(--accent)]">
           <ArrowLeft size={16} /> Môn học
         </button>
-        <div className="mt-4 border-b-2 border-[#1a1917] pb-4">
-          <p className="mono-label">Generate · Hỏi đáp · Feynman · OCR</p>
-          <h1 className="mt-1.5 text-4xl font-black leading-none tracking-tight">Cài đặt AI</h1>
+        <div className="mt-4 border-b border-[var(--border)] pb-4">
+          <h1 className="text-[28px] font-extrabold leading-tight tracking-tight">Cài đặt AI</h1>
+          <p className="mt-1 text-sm text-[var(--dim)]">Chọn nhà cung cấp AI dùng để tạo nội dung, hỏi đáp và đọc tài liệu.</p>
         </div>
         {settingsQ.isPending && <p className="mt-8 text-[var(--dim)]">Đang tải…</p>}
         {settingsQ.isError && (
@@ -1155,7 +1154,7 @@ function AiSettingsForm({ data, notify }: {
           </span>
           <span className="mt-1 block text-sm text-[var(--dim)]">{data.builtinDesc}</span>
           {data.provider === "builtin" && (
-            <span className="mt-2 inline-block rounded-sm border border-[#1a1917] px-2 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider">Đang dùng</span>
+            <span className="mt-2 inline-block rounded-md border border-[var(--sage,#2F6B45)] px-2 py-0.5 text-[12px] font-semibold text-[var(--sage,#2F6B45)]">Đang dùng</span>
           )}
         </button>
         <button type="button" role="radio" aria-checked={provider === "gemini"}
@@ -1167,7 +1166,7 @@ function AiSettingsForm({ data, notify }: {
             Dùng API key của bạn; text tài liệu được gửi tới Google. Context lớn hơn nên đọc được nhiều tài liệu hơn mỗi lần tạo.
           </span>
           {data.provider === "gemini" && (
-            <span className="mt-2 inline-block rounded-sm border border-[#1a1917] px-2 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider">Đang dùng</span>
+            <span className="mt-2 inline-block rounded-md border border-[var(--sage,#2F6B45)] px-2 py-0.5 text-[12px] font-semibold text-[var(--sage,#2F6B45)]">Đang dùng</span>
           )}
         </button>
       </div>
@@ -1192,7 +1191,7 @@ function AiSettingsForm({ data, notify }: {
           Lấy key tại Google AI Studio. {data.keyStorageNote}
         </p>
         <label className="flex cursor-pointer items-start gap-2.5">
-          <input type="checkbox" aria-label="Gemini lỗi thì dùng AI dự phòng" className="mt-0.5 h-5 w-5 shrink-0 accent-[#c1272d]"
+          <input type="checkbox" aria-label="Gemini lỗi thì dùng AI dự phòng" className="mt-0.5 h-5 w-5 shrink-0 accent-[#B44A1F]"
             checked={fallback} onChange={(e) => setFallback(e.target.checked)} />
           <span>
             <span className="font-semibold">Gemini lỗi thì dùng {data.builtinLabel}</span>
@@ -1220,7 +1219,7 @@ function AiSettingsForm({ data, notify }: {
 
       {confirmDeleteKey && (
         <Confirm confirmLabel="Xóa key"
-          text="Xóa Gemini API key đã lưu và chuyển về AI tích hợp?"
+          text="Xóa Gemini API key đã lưu và chuyển về Ollama (local)?"
           onCancel={() => setConfirmDeleteKey(false)}
           onConfirm={() => { deleteKey.mutate(); setConfirmDeleteKey(false); }} />
       )}

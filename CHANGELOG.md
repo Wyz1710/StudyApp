@@ -3,6 +3,32 @@
 Định dạng dựa trên [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 Dự án áp dụng [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.5.2] - 2026-12-23
+
+### Đã thêm
+
+- Nút Import playlist: xem trước danh sách phát YouTube/Spotify, chọn bài,
+  nhập vào danh sách phát trong thư viện, phát trực tuyến ngay và tải nền
+  tùy chọn.
+- Liên kết Spotify công khai được khớp siêu dữ liệu sang YouTube bằng
+  yt-dlp; không cần đăng nhập Spotify và không mở liên kết ra ngoài.
+
+### Đã thay đổi
+
+- Chuẩn hoá hệ thống thiết kế: 6 màu token, 2 font, thang khoảng cách 4/8,
+  tương phản chữ tối thiểu 4.5:1, viền focus rõ và tôn trọng giảm chuyển động.
+- Trang chủ giữ phòng học cozy làm điểm nhấn duy nhất; các màn hình học dùng
+  panel giấy yên tĩnh, nhất quán, bỏ nhãn trang trí viết hoa.
+- Trạng thái AI, phiên bản, ngôn ngữ VI/EN và nút hộp nhạc gom vào một hàng
+  trạng thái ở đáy cửa sổ; thông báo tiến trình và hộp cập nhật không còn
+  chồng lên nhau.
+- Cài đặt AI nằm trên panel giấy dễ đọc; nhà cung cấp Anthropic hiển thị theo
+  tên API.
+
+### Đã sửa
+
+- Hộp thoại xác nhận có nền mờ tối rõ, tách khỏi nội dung phía sau.
+
 ## [1.5.1] - 2026-12-23
 
 ### Đã thay đổi

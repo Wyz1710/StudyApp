@@ -220,7 +220,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 
 export function Notice({ text, tone = "info" }: { text: string; tone?: "info" | "error" | "ok" }) {
   if (!text) return null;
-  const color = tone === "error" ? "#c1272d" : "#1a1917";
+  const color = tone === "error" ? "#B3261E" : "#2F6B45";
   return (
     <p role="status" className="rounded-md border border-l-4 bg-[var(--surface)] px-4 py-2.5 text-sm font-medium" style={{ borderColor: "var(--border)", borderLeftColor: color, color }}>
       {text}
@@ -371,11 +371,11 @@ export function GenerateBar({
       </div>
       {countError && <p role="alert" className="mt-2 text-sm font-medium text-[var(--accent)]">{countError}</p>}
       <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--dim)]">
+        <span className="text-[13px] font-semibold text-[var(--dim)]">
           AI: {aiLabel}
         </span>
         <label className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-[var(--dim)]">
-          <input type="checkbox" aria-label="Tạo lại từ đầu" className="h-4 w-4 accent-[#c1272d]" checked={forceRefresh}
+          <input type="checkbox" aria-label="Tạo lại từ đầu" className="h-4 w-4 accent-[#B44A1F]" checked={forceRefresh}
             onChange={(e) => setForceRefresh(e.target.checked)} />
           Tạo lại từ đầu
         </label>
