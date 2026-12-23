@@ -85,7 +85,7 @@ export function App() {
         </div>
       )}
       {showAi ? (
-        <AiSettingsPage notify={notify} onBack={() => setShowAi(false)} />
+        <AiSettingsPage notify={notify} onBack={() => setShowAi(false)} refresh={() => qc.invalidateQueries({ queryKey: ["state"] })} />
       ) : !course ? (
         <Home
           courses={courses} loading={stateQ.isPending}
@@ -127,7 +127,7 @@ export function App() {
               })}
             </nav>
           </aside>
-          <main className="mx-auto w-full min-w-0 max-w-[1080px] flex-1 px-4 py-6 pb-safe-offset-24 sm:px-7 lg:py-8">
+          <main data-module={module} className="cozy-module mx-auto w-full min-w-0 max-w-[1080px] flex-1 px-4 py-6 pb-safe-offset-24 sm:px-7 lg:py-8">
             <div className="mb-7 border-b-2 border-[#1a1917] pb-3">
               <p className="mono-label">{course.code || "Môn học"} — {String(MODULES.findIndex((m) => m.id === module) + 1).padStart(2, "0")}/{String(MODULES.length).padStart(2, "0")}</p>
               <h2 className="mt-1 text-[30px] font-black leading-none tracking-tight">
@@ -196,111 +196,88 @@ function Home({ courses, loading, notify, openCourse, refresh, openAi }: {
   });
 
   const totalDue = courses.reduce((sum, c) => sum + c.dueCards, 0);
+  const totalMaterials = courses.reduce((sum, c) => sum + c.materialCount, 0);
   const newCourse = () => setCourseForm({ name: "", code: "", language: "python", examFormat: "mixed" });
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const selected = courses.find((c) => c.id === selectedId) ?? courses[0] ?? null;
+  const pillModules = MODULES.filter((m) => !["overview", "settings"].includes(m.id));
 
   return (
-    <OneScreen maxWidth="64rem" className="px-4 pt-10 sm:px-6 lg:pt-14">
-      <OneScreen.Fill scroll>
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-[#1a1917] pb-5">
-        <div>
-          <p className="mono-label">Notebook — Computer Science</p>
-          <h1 className="mt-1.5 text-5xl font-black leading-none tracking-tight">Môn học</h1>
-          <p className="mt-3 text-[var(--dim)]">Upload tài liệu vào từng môn, tạo nội dung học ngay trong môn đó.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={`${btnGhost} px-5 py-3 text-base`} onClick={openAi}>
-            <Sparkles size={19} /> Cài đặt AI
-          </button>
-          <button type="button" className={`${btnPrimary} px-6 py-3 text-base`} onClick={newCourse}>
-            <Plus size={20} /> Tạo môn học
-          </button>
-        </div>
-      </div>
-
-      {courses.length > 0 && (
-        <div className="relative mt-6 max-w-md">
-          <Search size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
-          <input {...FIELDS.searchAll.q} aria-label="Tìm kiếm" className={`${inputCls} pl-10`} placeholder="Tìm môn, tài liệu, khái niệm…"
+    <div className="cozy-home">
+      <header className="cozy-topbar">
+        <div className="cozy-brand"><span className="cozy-logo">S</span><span><strong>StudyApp</strong><small>phòng học cozy</small></span></div>
+        <div className="cozy-search">
+          <Search size={16} />
+          <input {...FIELDS.searchAll.q} aria-label="Tìm kiếm" placeholder="Tìm môn, tài liệu, khái niệm…"
             value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-      )}
-      {search.trim().length >= 2 && (
-        <div className="mt-3 max-w-2xl space-y-2">
-          {(searchQ.data?.results ?? []).map((r, i) => (
-            <button key={i} type="button" onClick={() => openCourse(r.courseId)}
-              className="soft-card block w-full p-3.5 text-left transition hover:border-[#1a1917]">
-              <span className="font-mono text-[11px] font-bold uppercase tracking-widest text-[var(--accent)]">{KIND_LABEL[r.kind] ?? r.kind}</span>
-              <span className="ml-2 font-semibold">{r.title}</span>
-              <span className="ml-2 text-sm text-[var(--dim)]">{r.courseName}</span>
-              <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">{r.snippet}</span>
-            </button>
-          ))}
-          {searchQ.data && searchQ.data.results.length === 0 && (
-            <p className="text-[var(--dim)]">Không tìm thấy “{search}”.</p>
+          <kbd>Ctrl K</kbd>
+          {search.trim().length >= 2 && (
+            <div className="cozy-search-results">
+              {(searchQ.data?.results ?? []).map((r, i) => (
+                <button key={i} type="button" onClick={() => openCourse(r.courseId)}>
+                  <span>{KIND_LABEL[r.kind] ?? r.kind}</span><strong>{r.title}</strong><small>{r.courseName}</small>
+                </button>
+              ))}
+              {searchQ.data && searchQ.data.results.length === 0 && <p>Không tìm thấy “{search}”.</p>}
+            </div>
           )}
         </div>
-      )}
-
-      {totalDue > 0 && (
-        <p className="mt-6 inline-flex items-center gap-2 rounded-md border border-[var(--accent)] bg-[var(--surface)] px-3.5 py-2 font-mono text-[13px] font-bold text-[var(--accent)]">
-          <Layers size={15} />
-          {totalDue} flashcard đến hạn ôn
-        </p>
-      )}
-
-      {loading && <p className="mt-10 text-[var(--dim)]">Đang tải…</p>}
-
-      {!loading && courses.length === 0 && (
-        <div className="mt-10 rounded-md border border-dashed border-[#b3b0a6] bg-[var(--surface)] px-6 py-16 text-center">
-          <p className="mono-label">Trang trắng — 00</p>
-          <span className="mx-auto mt-4 flex h-14 w-14 items-center justify-center rounded-md border border-[#1a1917] text-[#1a1917]">
-            <BookOpen size={26} strokeWidth={1.6} />
-          </span>
-          <h2 className="mt-5 text-2xl font-black tracking-tight">Chưa có môn nào</h2>
-          <p className="mx-auto mt-1 max-w-sm text-[var(--dim)]">Tạo môn đầu tiên, upload tài liệu, rồi tạo tóm tắt, flashcard, bài tập từ tài liệu đó.</p>
-          <button type="button" className={`${btnPrimary} mt-5`} onClick={newCourse}>
-            <Plus size={18} /> Tạo môn học
-          </button>
+        <div className="cozy-top-actions">
+          <button type="button" onClick={openAi}><Sparkles size={16} /> Cài đặt AI</button>
+          <button type="button" className="primary" onClick={newCourse}><Plus size={16} /> Môn mới</button>
         </div>
-      )}
+      </header>
 
-      {courses.length > 0 && (
-        <div className="mt-8">
-          <p className="mono-label mb-2">Mục lục — {String(courses.length).padStart(2, "0")} môn</p>
-          <div className="divide-y divide-[var(--border)] border-y-2 border-[#1a1917] bg-[var(--surface)]">
-            {courses.map((c, i) => (
-              <button key={c.id} type="button" onClick={() => openCourse(c.id)}
-                className="group flex w-full items-center gap-4 px-4 py-4 text-left transition hover:bg-[var(--surface2)] sm:gap-5 sm:px-5">
-                <span className="font-mono text-sm font-bold text-[var(--dim)]">{String(i + 1).padStart(2, "0")}</span>
-                <CourseAvatar name={c.name} />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-lg font-extrabold leading-snug tracking-tight [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden group-hover:underline group-hover:decoration-[var(--accent)] group-hover:decoration-2 group-hover:underline-offset-4">{c.name}</span>
-                  <span className="mt-0.5 block truncate font-mono text-[11px] uppercase tracking-wider text-[var(--dim)]">
-                    {[c.code, c.teacher].filter(Boolean).join(" · ") || "—"}
-                  </span>
-                  {c.cardCount > 0 && (
-                    <span className="mt-2 flex items-center gap-2">
-                      <span className="block h-[3px] w-24 shrink-0 bg-[var(--surface2)] sm:w-36">
-                        <span className="block h-full bg-[#1a1917] transition-all"
-                          style={{ width: `${Math.round((c.reviewedCards / c.cardCount) * 100)}%` }} />
-                      </span>
-                      <span className="whitespace-nowrap font-mono text-[11px] text-[var(--dim)]">đã ôn {c.reviewedCards}/{c.cardCount}</span>
-                    </span>
-                  )}
-                </span>
-                <span className="hidden shrink-0 text-right font-mono text-[12px] leading-relaxed text-[var(--dim)] sm:block">
-                  {c.materialCount} tài liệu<br />{c.cardCount} flashcard
-                  {c.dueCards > 0 && <><br /><span className="font-bold text-[var(--accent)]">{c.dueCards} đến hạn</span></>}
-                </span>
-                <ChevronRight size={19} className="shrink-0 text-[var(--dim)] transition group-hover:translate-x-0.5 group-hover:text-[var(--accent)]" />
-              </button>
-            ))}
+      <div className="cozy-window" aria-hidden>
+        <span className="cozy-moon" /><span className="cozy-rain" />
+        <span className="cozy-neon">lofi<br />study</span>
+        <span className="cozy-lamp" />
+      </div>
+
+      <section className="cozy-shelf" aria-label="Kệ sách môn học">
+        <div className="cozy-shelf-head">
+          <div><h1>Môn học</h1><p>{courses.length} môn · {totalMaterials} tài liệu · {totalDue} thẻ đến hạn</p></div>
+          <button type="button" onClick={newCourse}><Plus size={16} /> Môn mới</button>
+        </div>
+        {loading && <p className="cozy-empty">Đang tải…</p>}
+        {!loading && courses.length === 0 && (
+          <div className="cozy-shelf-empty">
+            <p>Chưa có môn nào.</p>
+            <button type="button" onClick={newCourse}><Plus size={16} /> Tạo môn đầu tiên</button>
           </div>
-        </div>
-      )}
+        )}
+        {courses.length > 0 && (
+          <Shelf courses={courses} selectedId={selected?.id ?? null}
+            onSelect={setSelectedId} openCourse={openCourse} newCourse={newCourse}
+            refresh={refresh} notify={notify} />
+        )}
+      </section>
 
-      </OneScreen.Fill>
-      <DataTools notify={notify} refresh={refresh} />
+      {selected && (
+        <section className="cozy-notebook" aria-label="Môn đang chọn">
+          <div className="cozy-page cozy-page-left">
+            <p className="cozy-notebook-label">Hôm nay</p>
+            <ul className="cozy-today">
+              <li>{totalDue} thẻ đến hạn</li>
+              <li>{courses.length} môn · {totalMaterials} tài liệu</li>
+              <li>{courses.reduce((sum, c) => sum + c.cardCount, 0)} flashcard</li>
+            </ul>
+            <button type="button" className="cozy-open" onClick={() => openCourse(selected.id)}>
+              Mở môn <ChevronRight size={15} />
+            </button>
+          </div>
+          <div className="cozy-page cozy-page-right">
+            <h2>{selected.name}</h2>
+            <p className="cozy-notebook-stats">{[selected.code, `${selected.materialCount} tài liệu`, `${selected.cardCount} flashcard`, selected.dueCards ? `${selected.dueCards} thẻ đến hạn` : ""].filter(Boolean).join(" · ")}</p>
+            <div className="cozy-pills">
+              {pillModules.map((m) => { const Icon = m.icon; return (
+                <button key={m.id} type="button" onClick={() => openCourse(selected.id, m.id)}>
+                  <Icon size={13} /> {m.label}{m.id === "flashcards" && selected.dueCards > 0 ? <span className="cozy-pill-badge">{selected.dueCards}</span> : null}
+                </button>); })}
+            </div>
+          </div>
+        </section>
+      )}
 
       {courseForm && (
         <Modal title="Tạo môn học" onClose={() => setCourseForm(null)}>
@@ -314,8 +291,7 @@ function Home({ courses, loading, notify, openCourse, refresh, openAi }: {
             <div className="grid gap-3.5 sm:grid-cols-3">
               <Field label="Mã môn">
                 <input {...FIELDS.saveCourse.code} aria-label="Mã môn" className={inputCls} value={courseForm.code}
-                  placeholder="Tùy chọn"
-                  onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} />
+                  placeholder="Tùy chọn" onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} />
               </Field>
               <Field label="Ngôn ngữ code">
                 <select aria-label="Ngôn ngữ code" className={inputCls} value={courseForm.language}
@@ -326,10 +302,8 @@ function Home({ courses, loading, notify, openCourse, refresh, openAi }: {
               <Field label="Dạng thi">
                 <select aria-label="Dạng thi" className={inputCls} value={courseForm.examFormat}
                   onChange={(e) => setCourseForm({ ...courseForm, examFormat: e.target.value })}>
-                  <option value="mixed">Hỗn hợp</option>
-                  <option value="mcq">Trắc nghiệm</option>
-                  <option value="code">Viết code</option>
-                  <option value="essay">Tự luận</option>
+                  <option value="mixed">Hỗn hợp</option><option value="mcq">Trắc nghiệm</option>
+                  <option value="code">Viết code</option><option value="essay">Tự luận</option>
                 </select>
               </Field>
             </div>
@@ -341,7 +315,67 @@ function Home({ courses, loading, notify, openCourse, refresh, openAi }: {
           </div>
         </Modal>
       )}
-    </OneScreen>
+    </div>
+  );
+}
+
+const BOOK_COLORS = ["#8c3b2e", "#2f5d8a", "#3f7a52", "#7a4a8a", "#b07a2a", "#315c5c", "#96425e", "#546e8a"];
+
+function Shelf({ courses, selectedId, onSelect, openCourse, newCourse, refresh, notify }: {
+  courses: Course[]; selectedId: number | null; onSelect: (id: number) => void;
+  openCourse: (id: number, mod?: ModuleId) => void; newCourse: () => void;
+  refresh: () => void; notify: (t: string, e?: boolean) => void;
+}) {
+  const [dragId, setDragId] = useState<number | null>(null);
+  const reorder = useMutation({
+    mutationFn: (ids: number[]) => api.reorderCourses({ ids }),
+    onSuccess: () => refresh(),
+    onError: (e) => notify(e instanceof Error ? e.message : "Sắp xếp kệ thất bại", true),
+  });
+  const perRow = Math.max(1, Math.ceil(courses.length / 3));
+  const rows: Course[][] = [[], [], []];
+  courses.forEach((c, i) => rows[Math.min(2, Math.floor(i / perRow))].push(c));
+  const dropOn = (targetId: number) => {
+    if (dragId === null || dragId === targetId) return;
+    const ids = courses.map((c) => c.id).filter((id) => id !== dragId);
+    ids.splice(ids.indexOf(targetId), 0, dragId);
+    reorder.mutate(ids); setDragId(null);
+  };
+  return (
+    <div className="shelf-frame">
+      {rows.map((row, ri) => (
+        <div className="shelf-row" key={ri}>
+          <div className="shelf-books">
+            {row.map((c) => {
+              const width = Math.round(36 + Math.min(18, c.materialCount * 2 + c.cardCount / 8));
+              const height = 148 + ((c.id * 29) % 26);
+              return (
+                <button key={c.id} type="button" draggable
+                  className={`book${selectedId === c.id ? " selected" : ""}${dragId === c.id ? " dragging" : ""}`}
+                  style={{ width, height, background: `linear-gradient(90deg, color-mix(in srgb, ${BOOK_COLORS[c.id % BOOK_COLORS.length]} 62%, #1a120b), color-mix(in srgb, ${BOOK_COLORS[c.id % BOOK_COLORS.length]} 82%, #fff3d6) 20%, ${BOOK_COLORS[c.id % BOOK_COLORS.length]} 48%, color-mix(in srgb, ${BOOK_COLORS[c.id % BOOK_COLORS.length]} 70%, #1a120b))` }}
+                  title={`${c.name} — ${c.materialCount} tài liệu, ${c.cardCount} flashcard${c.dueCards ? `, ${c.dueCards} đến hạn` : ""}`}
+                  aria-label={`Chọn môn ${c.name}, bấm hai lần để mở`}
+                  onClick={() => onSelect(c.id)} onDoubleClick={() => openCourse(c.id)}
+                  onDragStart={() => setDragId(c.id)} onDragEnd={() => setDragId(null)}
+                  onDragOver={(e) => e.preventDefault()} onDrop={() => dropOn(c.id)}>
+                  <span className="book-band" aria-hidden />
+                  <span className="book-title">{c.name}</span>
+                  {c.dueCards > 0 && <span className="book-due">{c.dueCards}</span>}
+                  <span className="book-band bottom" aria-hidden />
+                </button>
+              );
+            })}
+            {ri === 2 && (
+              <button type="button" className="book book-new" onClick={newCourse} aria-label="Tạo môn học mới">
+                <span className="book-title">+ Môn mới</span>
+              </button>
+            )}
+            <span className={`shelf-decor decor-${ri}`} aria-hidden><i /></span>
+          </div>
+          <div className="shelf-plank" aria-hidden />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -1046,8 +1080,8 @@ function CourseSettings({ course, notify, onDeleted, onOpenAi }: {
 
 type AiSettingsData = Awaited<ReturnType<typeof api.getAiSettings>>;
 
-function AiSettingsPage({ notify, onBack }: {
-  notify: (t: string, e?: boolean) => void; onBack: () => void;
+function AiSettingsPage({ notify, onBack, refresh }: {
+  notify: (t: string, e?: boolean) => void; onBack: () => void; refresh: () => void;
 }) {
   const settingsQ = useQuery({ queryKey: ["ai-settings"], queryFn: () => api.getAiSettings({}) });
   const data = settingsQ.data;
@@ -1072,6 +1106,7 @@ function AiSettingsPage({ notify, onBack }: {
             data={data} notify={notify}
           />
         )}
+        <DataTools notify={notify} refresh={refresh} />
       </OneScreen.Fill>
     </OneScreen>
   );

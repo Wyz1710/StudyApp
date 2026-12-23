@@ -1,0 +1,160 @@
+/* Cozy lofi room: nền tranh phòng mưa + panel giấy kem/kính tối.
+   Mọi nút/số liệu vẫn là chức năng thật của app. */
+:root{
+  color-scheme:dark;
+  --bg:#182238; --surface:#fff6e0; --surface2:#f0dfba; --text:#33291d;
+  --dim:#7a6a55; --border:#d9c69c; --accent:#c65a2e; --on-accent:#fff;
+  --ink:#22355c; --ink-text:#f5ead6; --amber:#e8a33d; --red:#c65a2e; --green:#3f7a52;
+  --radius:12px;
+}
+body{
+  background:transparent !important;
+  color:var(--text);
+}
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background:linear-gradient(180deg,rgba(10,16,34,.34),rgba(10,16,34,.12) 42%,rgba(24,16,10,.42));
+}
+[data-app-root]{position:relative;z-index:1}
+::selection{background:#ffd98a;color:#33291d}
+
+/* Trang chủ: tấm kính tối nổi trong phòng */
+.cozy-home{
+  margin-top:18px;margin-bottom:96px;border-radius:22px;
+  background:linear-gradient(160deg,rgba(18,28,52,.82),rgba(34,24,38,.78));
+  border:1px solid rgba(255,217,160,.28);
+  box-shadow:0 24px 60px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.12);
+  backdrop-filter:blur(7px); color:#f5ead6; padding-bottom:26px;
+}
+.cozy-home h1,.cozy-home h2{color:#fff3d9;text-shadow:0 2px 14px rgba(0,0,0,.45)}
+.cozy-home .text-\[var\(--dim\)\]{color:#d8c9a8 !important}
+.cozy-home .mono-label{color:#f0c98a}
+.cozy-real-stats{margin-top:10px;display:inline-block;padding:5px 12px;border-radius:99px;
+  background:rgba(255,179,92,.16);border:1px solid rgba(255,201,138,.45);
+  color:#ffd9a0;font-family:var(--font-mono);font-size:12.5px;font-weight:700}
+.cozy-home footer{border-color:rgba(255,217,160,.25) !important}
+.cozy-home input{background:rgba(255,246,224,.94) !important}
+
+/* Kệ sách thật */
+.bookshelf-wrap{margin-top:26px}
+.bookshelf-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.bookshelf-hint{font-size:12px;color:#cbbd9d}
+.bookshelf{
+  margin-top:10px;padding:22px 22px 14px;border-radius:14px;
+  background:linear-gradient(180deg,#5d3d22,#4a2f1a 70%,#3d2716);
+  border:6px solid #33200f;
+  box-shadow:inset 0 0 0 2px rgba(255,205,140,.18), inset 0 18px 34px rgba(0,0,0,.55), 0 18px 40px rgba(0,0,0,.45);
+}
+.shelf-row{margin-bottom:16px}
+.shelf-row:last-child{margin-bottom:2px}
+.shelf-books{display:flex;align-items:flex-end;gap:5px;min-height:196px;padding:0 8px;
+  background:radial-gradient(ellipse at 50% 0%,rgba(255,190,100,.16),transparent 65%)}
+.book-spine{
+  position:relative;flex:none;border:0;border-radius:4px 7px 3px 3px;cursor:grab;color:#fff8ea;
+  box-shadow:inset -5px 0 8px rgba(0,0,0,.35), inset 4px 0 6px rgba(255,255,255,.14), 3px 0 7px rgba(0,0,0,.4);
+  transform-origin:bottom center;transition:transform .22s ease, filter .22s ease;
+  display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+  padding:14px 3px 12px;overflow:hidden;
+}
+.book-spine:hover,.book-spine:focus-visible{
+  transform:translateY(-14px) rotate(-1.6deg);filter:brightness(1.13);z-index:2;outline:2px solid #ffd98a;outline-offset:2px}
+.book-spine.dragging{opacity:.55;cursor:grabbing}
+.book-title{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:800;font-size:14.5px;
+  letter-spacing:.03em;line-height:1.15;max-height:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  text-shadow:0 1px 3px rgba(0,0,0,.55)}
+.book-code{writing-mode:vertical-rl;transform:rotate(180deg);font-family:var(--font-mono);
+  font-size:9.5px;letter-spacing:.14em;opacity:.85;max-height:52px;overflow:hidden;white-space:nowrap}
+.book-band{width:72%;height:5px;border-radius:2px;background:rgba(255,217,138,.75);box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.book-band.bottom{margin-top:auto}
+.book-due{position:absolute;top:24px;right:4px;min-width:20px;height:20px;padding:0 5px;border-radius:99px;
+  background:#e07b39;color:#fff;font-family:var(--font-mono);font-size:11px;font-weight:800;
+  display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.book-new{width:54px;height:176px;background:linear-gradient(90deg,#cfc4ae,#fff6e0 45%,#c9b995);
+  color:#7a5c33;border:2px dashed #a98d5f}
+.book-new:hover{transform:translateY(-10px) rotate(1.4deg)}
+.shelf-decor{margin-left:auto;font-size:30px;filter:drop-shadow(0 4px 5px rgba(0,0,0,.5));align-self:flex-end;padding-bottom:4px}
+.shelf-plank{height:18px;border-radius:3px;
+  background:linear-gradient(180deg,#9a6a3d,#6e4525 55%,#4e3018);
+  box-shadow:0 10px 16px rgba(0,0,0,.55), inset 0 2px 0 rgba(255,220,170,.5)}
+.shelf-caption{margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  background:rgba(255,246,224,.95);color:#43331f;border-radius:12px;padding:11px 14px;
+  box-shadow:0 10px 24px rgba(0,0,0,.35)}
+.shelf-caption span{color:#7a6a55;font-size:13.5px}
+.shelf-caption button{margin-left:auto}
+
+/* Trong môn: sidebar kính tối, nội dung cuốn vở giấy kem dưới đèn */
+aside{
+  background:linear-gradient(180deg,rgba(18,28,52,.88),rgba(36,26,40,.88)) !important;
+  border-color:rgba(255,217,160,.25) !important;color:#f5ead6;backdrop-filter:blur(7px)}
+aside h1{color:#fff3d9}
+aside nav button{color:#e9dcbf !important;border-radius:99px !important}
+aside nav button:hover{background:rgba(255,217,160,.14) !important;border-color:rgba(255,217,160,.35) !important}
+aside nav button[aria-current="page"]{
+  background:linear-gradient(90deg,#c65a2e,#e07b39) !important;border-color:#ffb35c !important;color:#fff !important;
+  box-shadow:0 6px 18px rgba(224,123,57,.45)}
+main{
+  margin-top:18px;margin-bottom:96px;border-radius:20px;
+  background:linear-gradient(180deg,rgba(255,248,230,.97),rgba(255,243,214,.96));
+  border:1px solid rgba(255,217,160,.5);
+  box-shadow:0 24px 55px rgba(0,0,0,.45)}
+.soft-card{background:rgba(255,252,242,.92);border-color:#e2d0a8;border-radius:14px;
+  box-shadow:0 5px 16px rgba(90,64,32,.10)}
+input,select,textarea{background:#fffdf4}
+pre,code{border-radius:8px}
+@media (max-width:720px){
+  .bookshelf{padding:14px 10px 10px}
+  .shelf-books{gap:3px;overflow-x:auto;padding-bottom:2px}
+  .book-title{font-size:13px}
+  main,.cozy-home{margin-bottom:118px}
+}
+
+/* --- Audit đủ màn: mỗi module một vật thể trong phòng --- */
+#music-box{bottom:58px}
+.cozy-home{background:linear-gradient(160deg,rgba(18,28,52,.72),rgba(34,24,38,.68))}
+.shelf-books{min-height:238px}
+.book-new{width:70px;height:216px}
+.shelf-decor{display:flex;align-items:flex-end;gap:14px}
+.shelf-decor b{font-size:34px;font-weight:400}
+.stack-books{display:block;width:104px;height:58px;border-radius:4px;
+  background:linear-gradient(180deg,#7a4a8a 0 16px,#e8dcc0 16px 20px,#2f5d8a 20px 38px,#e8dcc0 38px 42px,#8c3b2e 42px 58px);
+  box-shadow:4px 5px 10px rgba(0,0,0,.45)}
+.cozy-module{position:relative}
+.cozy-module::before{position:absolute;top:14px;right:22px;font-size:30px;opacity:.9;
+  filter:drop-shadow(0 4px 6px rgba(90,64,32,.35));pointer-events:none}
+.cozy-module[data-module="overview"]::before{content:"🛋️"}
+.cozy-module[data-module="materials"]::before{content:"🗂️"}
+.cozy-module[data-module="summary"]::before{content:"📖"}
+.cozy-module[data-module="mindmap"]::before{content:"🗺️"}
+.cozy-module[data-module="flashcards"]::before{content:"🗒️"}
+.cozy-module[data-module="quiz"]::before{content:"📝"}
+.cozy-module[data-module="exercises"]::before{content:"💻"}
+.cozy-module[data-module="notes"]::before{content:"📓"}
+.cozy-module[data-module="qa"]::before{content:"💬"}
+.cozy-module[data-module="exam"]::before{content:"⏰"}
+.cozy-module[data-module="settings"]::before{content:"🎛️"}
+/* thanh tạo từ tài liệu = khay giấy trên bàn */
+.cozy-module [class*="GenerateBar"], .cozy-module form{scroll-margin-top:16px}
+.cozy-module .soft-card{position:relative}
+.cozy-module[data-module="materials"] .soft-card{border-left:8px solid #c9a86a}
+.cozy-module[data-module="summary"] .soft-card{background:linear-gradient(90deg,#fffaf0,#fff3d9 49%,#e9d9ba 50%,#fff6e0 51%)}
+.cozy-module[data-module="mindmap"] .soft-card{border:6px solid #8a6642;background:#f7ecd7}
+.cozy-module[data-module="flashcards"] .soft-card{background:#fff3a6;border-color:#e3cf7a;transform:rotate(-.25deg)}
+.cozy-module[data-module="quiz"] .soft-card,.cozy-module[data-module="exam"] .soft-card{
+  background:#fffdf4;border-top:10px solid #e07b39}
+.cozy-module[data-module="exercises"] pre,.cozy-module[data-module="exercises"] textarea{
+  background:#17233c !important;color:#dbeafe !important;border:3px solid #31456e;border-radius:12px}
+.cozy-module[data-module="notes"] .soft-card{background:repeating-linear-gradient(180deg,#fffdf4 0 30px,#e8eef7 30px 31px)}
+.cozy-module[data-module="qa"] .soft-card{border-radius:16px 16px 16px 4px}
+.cozy-module[data-module="settings"] .soft-card{background:#22355c;color:#f5ead6;border-color:#31456e}
+.cozy-module[data-module="settings"] .soft-card .text-\[var\(--dim\)\]{color:#cbbd9d !important}
+/* modal/toast/empty: giấy nhớ + bảng nhỏ */
+[role="dialog"]{border-radius:18px !important;border:2px solid #d9c69c !important;
+  background:#fff8e6 !important;box-shadow:0 24px 55px rgba(0,0,0,.5) !important}
+.sa-ai-progress{background:#22355c !important;color:#ffe2b8 !important;border:1px solid #ffb35c;border-radius:14px}
+.sa-ai-badge{background:rgba(18,28,52,.88) !important;color:#ffd9a0 !important;border:1px solid rgba(255,201,138,.5);border-radius:99px}
+@media (max-width:720px){#music-box{bottom:54px}.shelf-books{min-height:224px}}
+.cozy-home,aside{backdrop-filter:none}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
+}
+body.app-hidden *,body.app-hidden *::before,body.app-hidden *::after{animation-play-state:paused !important}

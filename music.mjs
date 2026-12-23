@@ -1,0 +1,648 @@
+// Nhạc cozy: nhập bằng yt-dlp + chuyển đổi bằng ffmpeg, thư viện local.
+// yt-dlp.exe được đóng gói kèm app Windows (desktop/tools-bin, tải bằng
+// desktop/fetch-tools.mjs, verify sha256). ffmpeg bản Windows essentials
+// khá nặng (~119MB zip) nên tải lần đầu vào thư mục dữ liệu, verify sha256
+// theo bản ghim dưới đây rồi mới giải nén ffmpeg.exe/ffprobe.exe.
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync,
+  unlinkSync, createWriteStream, createReadStream, statSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { basename, dirname, extname, join } from "node:path";
+import { unzipSync } from "fflate";
+
+export const YTDLP_VERSION = "2026.12.12";
+export const YTDLP_EXE_SHA256 = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6";
+export const FFMPEG_VERSION = "9.1";
+export const FFMPEG_ZIP_URL = "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip";
+export const FFMPEG_ZIP_SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
+
+const AUDIO_EXTS = new Set([".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac", ".webm"]);
+const MIME = { ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+  ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
+  ".flac": "audio/flac", ".webm": "audio/webm" };
+const MAX_PLAYLIST_PREVIEW = 100;
+const MAX_IMPORT_TRACKS = 50;
+const MAX_LOCAL_BYTES = 200 * 1024 * 1024;
+
+export function createMusic({ DATA_DIR, ROOT, nowIso }) {
+  const MUSIC_DIR = join(DATA_DIR, "music");
+  const FILES_DIR = join(MUSIC_DIR, "files");
+  const TOOLS_DIR = join(MUSIC_DIR, "tools");
+  const LIB_PATH = join(MUSIC_DIR, "library.json");
+  mkdirSync(FILES_DIR, { recursive: true });
+  mkdirSync(TOOLS_DIR, { recursive: true });
+
+  let library = { tracks: [], playlists: [], history: [] };
+  try {
+    const raw = JSON.parse(readFileSync(LIB_PATH, "utf8"));
+    if (Array.isArray(raw.tracks)) library.tracks = raw.tracks;
+    if (Array.isArray(raw.playlists)) library.playlists = raw.playlists;
+    if (Array.isArray(raw.history)) library.history = raw.history;
+  } catch { /* lần đầu */ }
+  const saveLibrary = () => {
+    const tmp = `${LIB_PATH}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(library, null, 2));
+    renameSync(tmp, LIB_PATH);
+  };
+
+  // Migrate: playlist dạng chuỗi cũ -> playlist object; track cũ có favorite=false
+  (function migrate(){
+    let changed=false;
+    library.playlists = library.playlists.filter(x=>x&&typeof x==="object"&&x.id).map(x=>({id:String(x.id),name:String(x.name||"Playlist").slice(0,120),trackIds:Array.isArray(x.trackIds)?x.trackIds.map(String):[],createdAt:x.createdAt||nowIso()}));
+    for(const t of library.tracks){ if(t.favorite==null){t.favorite=false;changed=true;} if(!t.kind){t.kind=t.file?"file":"link";changed=true;} }
+    const byName=new Map(library.playlists.map(x=>[x.name,x]));
+    for(const t of library.tracks){ if(t.playlist){ let pl=byName.get(t.playlist); if(!pl){pl={id:randomUUID(),name:String(t.playlist).slice(0,120),trackIds:[],createdAt:nowIso()};library.playlists.push(pl);byName.set(pl.name,pl);} if(!pl.trackIds.includes(t.id))pl.trackIds.push(t.id); changed=true; } }
+    if(changed) saveLibrary();
+  })();
+  const isWin = process.platform === "win32";
+  function toolCandidates(name) {
+    const exe = isWin ? `${name}.exe` : name;
+    const env = process.env[name === "yt-dlp" ? "STUDYAPP_YTDLP" : "STUDYAPP_FFMPEG"];
+    return [env, join(ROOT, "tools", exe), join(TOOLS_DIR, exe),
+      join(ROOT, "..", "desktop", "tools-bin", exe), exe].filter(Boolean);
+  }
+  function findTool(name) {
+    for (const c of toolCandidates(name)) {
+      if (c.includes("/") || c.includes("\\")) { if (existsSync(c)) return c; }
+      else return c; // tên trần: để hệ điều hành tìm trong PATH
+    }
+    return name;
+  }
+  function toolPresent(name) {
+    const p = findTool(name);
+    if (p.includes("/") || p.includes("\\")) return existsSync(p);
+    return null; // chưa chắc, phải chạy thử mới biết
+  }
+
+  function run(cmd, args, { timeoutMs = 120000, onLine = null } = {}) {
+    return new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = spawn(cmd, args, { shell: false, windowsHide: true });
+      } catch (e) { reject(e); return; }
+      let out = "", err = "", settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { try { child.kill("SIGKILL"); } catch { /* ignore */ } }
+      }, timeoutMs);
+      const feed = (buf, isErr) => {
+        const text = buf.toString("utf8");
+        if (isErr) err = (err + text).slice(-20000); else out = (out + text).slice(-4000000);
+        if (onLine) for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim());
+      };
+      child.stdout?.on("data", (b) => feed(b, false));
+      child.stderr?.on("data", (b) => feed(b, true));
+      child.on("error", (e) => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        const err2 = new Error(e.code === "ENOENT"
+          ? `Không tìm thấy ${basename(cmd)} trên máy. Hãy bấm "Tải công cụ nhạc" trong app rồi thử lại.`
+          : `Không chạy được ${basename(cmd)}: ${e.message}`);
+        err2.code = e.code; reject(err2);
+      });
+      child.on("close", (code) => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        resolve({ code: code ?? -1, out, err, child });
+      });
+      run.currentChild = child;
+    });
+  }
+
+  async function toolVersion(name) {
+    try {
+      const r = await run(findTool(name), name === "yt-dlp" ? ["--version"] : ["-version"],
+        { timeoutMs: 20000 });
+      if (r.code !== 0) return null;
+      return (r.out || r.err).split(/\r?\n/)[0].trim().slice(0, 120) || null;
+    } catch { return null; }
+  }
+
+  /* ---------- tải ffmpeg lần đầu (verify sha256) ---------- */
+  let toolsJob = { state: "idle", percent: 0, message: "" };
+  async function ensureFfmpeg() {
+    const present = toolPresent("ffmpeg");
+    if (present === true) return { ok: true, message: "ffmpeg đã sẵn sàng." };
+    if (present === null && await toolVersion("ffmpeg")) {
+      return { ok: true, message: "ffmpeg đã có trên máy." };
+    }
+    if (!isWin) {
+      return { ok: false, message: "Chưa có ffmpeg trên máy. Hãy cài ffmpeg rồi mở lại app (bản Windows app tự tải giúp bạn)." };
+    }
+    if (toolsJob.state === "downloading") return { ok: true, started: true, message: toolsJob.message };
+    toolsJob = { state: "downloading", percent: 0, message: "Đang tải ffmpeg (lần đầu, khoảng 119MB)…" };
+    (async () => {
+      try {
+        const res = await fetch(FFMPEG_ZIP_URL);
+        if (!res.ok || !res.body) throw new Error(`Máy chủ ffmpeg trả lỗi ${res.status}.`);
+        const total = Number(res.headers.get("content-length")) || 0;
+        const chunks = []; let got = 0;
+        for await (const chunk of res.body) {
+          chunks.push(Buffer.from(chunk)); got += chunk.length;
+          if (total) toolsJob.percent = Math.min(99, Math.round((got / total) * 100));
+        }
+        const zip = Buffer.concat(chunks);
+        const sha = createHash("sha256").update(zip).digest("hex");
+        if (sha !== FFMPEG_ZIP_SHA256) {
+          throw new Error("File ffmpeg tải về sai mã kiểm tra sha256, đã hủy để an toàn. Hãy thử lại.");
+        }
+        toolsJob.message = "Đã tải xong, đang giải nén ffmpeg…";
+        const files = unzipSync(new Uint8Array(zip), {
+          filter: (f) => /(^|\/)bin\/(ffmpeg|ffprobe)\.exe$/i.test(f.name),
+        });
+        let extracted = 0;
+        for (const [name, bytes] of Object.entries(files)) {
+          writeFileSync(join(TOOLS_DIR, basename(name)), bytes);
+          extracted++;
+        }
+        if (!extracted || !existsSync(join(TOOLS_DIR, "ffmpeg.exe"))) {
+          throw new Error("Gói ffmpeg không chứa ffmpeg.exe như mong đợi.");
+        }
+        toolsJob = { state: "ready", percent: 100, message: `ffmpeg ${FFMPEG_VERSION} đã sẵn sàng.` };
+      } catch (e) {
+        toolsJob = { state: "error", percent: 0,
+          message: `Tải ffmpeg thất bại: ${e?.message ?? e}` };
+      }
+    })();
+    return { ok: true, started: true, message: toolsJob.message };
+  }
+
+  /* ---------- metadata / preview ---------- */
+  function cleanUrl(raw) {
+    let u;
+    try { u = new URL(String(raw ?? "").trim()); } catch {
+      throw new Error("Link không hợp lệ. Hãy dán link video hoặc playlist (YouTube, SoundCloud, …).");
+    }
+    if (!["http:", "https:"].includes(u.protocol)) {
+      throw new Error("Chỉ nhận link http/https.");
+    }
+    return u.toString();
+  }
+  const thumbOf = (e) => {
+    if (typeof e?.thumbnail === "string") return e.thumbnail;
+    const thumbs = Array.isArray(e?.thumbnails) ? e.thumbnails : [];
+    return thumbs.length ? String(thumbs[thumbs.length - 1].url ?? "") : "";
+  };
+  const entryView = (e, fallbackUrl) => ({
+    id: String(e?.id ?? ""),
+    title: String(e?.title ?? "Không có tiêu đề").slice(0, 300),
+    artist: String(e?.artist ?? e?.uploader ?? e?.channel ?? "").slice(0, 200),
+    duration: Number.isFinite(e?.duration) ? Math.round(e.duration) : null,
+    thumbnail: thumbOf(e),
+    url: String(e?.webpage_url ?? e?.url ?? fallbackUrl ?? ""),
+    source: String(e?.extractor_key ?? e?.extractor ?? ""),
+  });
+
+  async function preview(rawUrl) {
+    let det=null; try{det=detectSource(rawUrl);}catch{}
+    if(det && det.source==="spotify"){
+      const meta=await oembed(det.url,det.source);
+      return {kind:det.type==="track"?"single":"playlist",title:String(meta?.title||"Spotify").slice(0,300),
+        url:det.url,total:1,saveOnly:true,
+        items:[{id:det.id,title:String(meta?.title||"Spotify").slice(0,300),artist:String(meta?.author_name||"Spotify"),
+          duration:null,thumbnail:String(meta?.thumbnail_url||""),url:det.url,source:"spotify"}]};
+    }
+    const url = cleanUrl(rawUrl);
+    const ytdlp = findTool("yt-dlp");
+    const r = await run(ytdlp, ["--dump-single-json", "--flat-playlist", "--no-warnings",
+      "--skip-download", "--playlist-end", String(MAX_PLAYLIST_PREVIEW), url],
+      { timeoutMs: 90000 });
+    if (r.code !== 0) {
+      const tail = r.err.split(/\r?\n/).filter(Boolean).slice(-2).join(" ");
+      throw new Error(`Không đọc được link này bằng yt-dlp. ${tail}`.slice(0, 500));
+    }
+    let data;
+    try { data = JSON.parse(r.out); } catch {
+      throw new Error("yt-dlp trả dữ liệu không đọc được. Hãy thử link khác.");
+    }
+    const entries = Array.isArray(data.entries) ? data.entries.filter(Boolean) : null;
+    if (entries) {
+      return { kind: "playlist", title: String(data.title ?? "Playlist").slice(0, 300),
+        url, total: entries.length,
+        items: entries.map((e) => entryView(e, e?.url)).filter((e) => e.url) };
+    }
+    return { kind: "single", title: String(data.title ?? "").slice(0, 300), url,
+      total: 1, items: [entryView(data, url)] };
+  }
+
+  /* ---------- import job ---------- */
+  let importJob = { state: "idle", percent: 0, currentPercent: 0, message: "", current: "", done: 0, total: 0, errors: [], failedItems: [], importedIds: [] };
+  let importChild = null;
+  let importCancelled = false;
+
+  async function probeDuration(file) {
+    const ff = findTool("ffmpeg");
+    try {
+      const r = await run(ff, ["-hide_banner", "-i", file], { timeoutMs: 30000 });
+      const m = `${r.err}\n${r.out}`.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      if (m) return Math.round(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]));
+    } catch { /* không có ffmpeg thì bỏ qua */ }
+    return null;
+  }
+
+  function addTrackToPlaylist(track, playlistTitle, playlistId) {
+    let pl = playlistId ? library.playlists.find((x) => x.id === playlistId) : null;
+    if (!pl && playlistTitle) {
+      pl = library.playlists.find((x) => x.name === playlistTitle);
+      if (!pl) { pl = { id: randomUUID(), name: String(playlistTitle).slice(0, 120), trackIds: [], createdAt: nowIso() }; library.playlists.push(pl); }
+    }
+    if (pl && !pl.trackIds.includes(track.id)) pl.trackIds.push(track.id);
+    return pl;
+  }
+  async function importOne(item, format, playlistTitle, playlistId) {
+    const existing = library.tracks.find((t) => t.file && t.sourceUrl && item.url &&
+      (t.sourceUrl === item.url || (item.id && t.sourceId && String(t.sourceId) === String(item.id) && t.source === item.source)));
+    if (existing) {
+      addTrackToPlaylist(existing, playlistTitle, playlistId); saveLibrary(); return existing;
+    }
+    const ytdlp = findTool("yt-dlp");
+    const ffmpeg = findTool("ffmpeg");
+    const id = randomUUID();
+    const template = join(FILES_DIR, `${id}.%(ext)s`);
+    const args = ["--no-playlist", "--no-warnings", "--newline",
+      "-f", "bestaudio/best", "--extract-audio", "--audio-format", format,
+      "--audio-quality", "0", "--embed-thumbnail", "--add-metadata",
+      "-o", template];
+    const ffDir = dirname(ffmpeg);
+    if (ffDir && ffDir !== ".") args.push("--ffmpeg-location", ffDir);
+    args.push(cleanUrl(item.url));
+    const r = await new Promise((resolve, reject) => {
+      const child = spawn(ytdlp, args, { shell: false, windowsHide: true });
+      importChild = child;
+      let err = "";
+      const onData = (b) => {
+        const text = b.toString("utf8");
+        err = (err + text).slice(-20000);
+        for (const line of text.split(/\r?\n/)) {
+          const m = line.match(/\[download\]\s+([\d.]+)%/);
+          if (m) { importJob.currentPercent = Math.min(99, Math.round(Number(m[1])));
+            importJob.percent = Math.round(((importJob.done + importJob.currentPercent / 100) / Math.max(1, importJob.total)) * 100); }
+          if (/\[ExtractAudio\]|\[ffmpeg\]/.test(line)) {
+            importJob.message = `Đang chuyển đổi bằng ffmpeg: ${item.title}`;
+          }
+        }
+      };
+      child.stdout?.on("data", onData);
+      child.stderr?.on("data", onData);
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code: code ?? -1, err }));
+    });
+    importChild = null;
+    const produced = readdirSync(FILES_DIR)
+      .filter((f) => f.startsWith(`${id}.`) && AUDIO_EXTS.has(extname(f).toLowerCase()));
+    if (r.code !== 0 || !produced.length) {
+      for (const f of produced) { try { unlinkSync(join(FILES_DIR, f)); } catch { /* ignore */ } }
+      const tail = r.err.split(/\r?\n/).filter(Boolean).slice(-2).join(" ");
+      throw new Error(tail || "yt-dlp không tải được bài này.");
+    }
+    const file = produced.sort((a, b) => statSync(join(FILES_DIR, b)).size - statSync(join(FILES_DIR, a)).size)[0];
+    const track = {
+      id, kind: "file", title: item.title || basename(file), artist: item.artist ?? "",
+      duration: item.duration ?? await probeDuration(join(FILES_DIR, file)),
+      thumbnail: item.thumbnail ?? "", sourceUrl: item.url, source: item.source ?? "",
+      sourceId: item.id ?? "", playlist: playlistTitle ?? "", file, format: extname(file).slice(1),
+      size: statSync(join(FILES_DIR, file)).size, favorite: false, addedAt: nowIso(),
+    };
+    // Nâng cấp bài link cũ (embed) thành file local, giữ yêu thích/playlist.
+    const oldLink = library.tracks.find((t) => !t.file && t.sourceUrl === item.url);
+    if (oldLink) {
+      track.favorite = !!oldLink.favorite;
+      for (const pl of library.playlists) {
+        pl.trackIds = pl.trackIds.map((x) => x === oldLink.id ? id : x);
+      }
+      library.tracks = library.tracks.filter((t) => t.id !== oldLink.id);
+    }
+    library.tracks.push(track);
+    addTrackToPlaylist(track, playlistTitle, playlistId);
+    saveLibrary();
+    return track;
+  }
+
+  async function startImport({ items, format, playlistTitle, playlistId }) {
+    if (importJob.state === "running") {
+      return { started: false, message: "Đang nhập nhạc dở. Hãy chờ xong hoặc bấm Hủy." };
+    }
+    const list = (Array.isArray(items) ? items : []).filter(i=>!/open\.spotify\.com/.test(i?.url||"")).slice(0, MAX_IMPORT_TRACKS)
+      .filter((i) => i && typeof i.url === "string" && i.url);
+    if (!list.length) throw new Error("Chưa chọn bài nào để nhập.");
+    const fmt = format === "m4a" ? "m4a" : "mp3";
+    const ff = await ensureFfmpeg();
+    if (!ff.ok) throw new Error(ff.message);
+    if (toolsJob.state === "downloading") {
+      return { started: false, needTools: true,
+        message: "Đang tải ffmpeg lần đầu. Chờ tải xong rồi bấm nhập lại nhé." };
+    }
+    importCancelled = false;
+    importJob = { state: "running", percent: 0, currentPercent: 0, done: 0, total: list.length,
+      current: "", message: `Đang tải bằng yt-dlp + ffmpeg ${list.length} bài…`, errors: [], failedItems: [], importedIds: [] };
+    (async () => {
+      for (const item of list) {
+        if (importCancelled) break;
+        importJob.current = item.title ?? "";
+        importJob.currentPercent = 0;
+        importJob.percent = Math.round((importJob.done / list.length) * 100);
+        importJob.message = `Đang tải bằng yt-dlp (${importJob.done + 1}/${list.length}): ${item.title ?? item.url}`;
+        try {
+          const track = await importOne(item, fmt, playlistTitle, playlistId);
+          importJob.importedIds.push(track.id);
+        } catch (e) {
+          if (!importCancelled) {
+            importJob.errors.push(`${item.title ?? item.url}: ${String(e?.message ?? e).slice(0, 300)}`);
+            importJob.failedItems.push(item);
+          }
+        }
+        importJob.done++;
+        importJob.percent = Math.round((importJob.done / list.length) * 100);
+      }
+      const okCount = list.length - importJob.errors.length - (importCancelled ? list.length - importJob.done : 0);
+      importJob.state = importCancelled ? "cancelled" : "done";
+      importJob.percent = 100;
+      importJob.message = importCancelled
+        ? `Đã hủy nhập nhạc. Đã thêm ${Math.max(0, okCount)} bài vào thư viện.`
+        : `Đã nhập xong ${Math.max(0, okCount)}/${list.length} bài${importJob.errors.length ? `, ${importJob.errors.length} bài lỗi` : ""}.`;
+    })();
+    return { started: true, message: importJob.message };
+  }
+
+  async function importLocalFile(name, filePath) {
+    const ext = extname(name).toLowerCase();
+    if (!AUDIO_EXTS.has(ext)) {
+      throw new Error("File không phải audio hỗ trợ (mp3, m4a, ogg, opus, wav, flac, webm).");
+    }
+    const id = randomUUID();
+    let finalName = `${id}${ext}`;
+    let finalPath = join(FILES_DIR, finalName);
+    renameSync(filePath, finalPath);
+    // Không phải mp3/m4a thì chuyển bằng ffmpeg cho nhẹ và phát ổn định.
+    if (![".mp3", ".m4a"].includes(ext) && toolPresent("ffmpeg") !== false) {
+      const outName = `${id}.mp3`;
+      const outPath = join(FILES_DIR, outName);
+      try {
+        const r = await run(findTool("ffmpeg"),
+          ["-y", "-hide_banner", "-loglevel", "error", "-i", finalPath,
+           "-vn", "-codec:a", "libmp3lame", "-q:a", "2", outPath],
+          { timeoutMs: 300000 });
+        if (r.code === 0 && existsSync(outPath)) {
+          try { unlinkSync(finalPath); } catch { /* ignore */ }
+          finalName = outName; finalPath = outPath;
+        }
+      } catch { /* giữ file gốc */ }
+    }
+    const track = {
+      id, title: basename(name, ext) || "Bài nhạc", artist: "",
+      duration: await probeDuration(finalPath), thumbnail: "",
+      sourceUrl: "", source: "local", playlist: "", file: finalName,
+      format: extname(finalName).slice(1), size: statSync(finalPath).size,
+      addedAt: nowIso(),
+    };
+    library.tracks.push(track);
+    saveLibrary();
+    return track;
+  }
+
+  const trackView = (t) => ({ ...t, url: t.file ? `/music/files/${t.id}` : "" });
+  /* ---------- link Spotify (DRM, chỉ lưu/mở) / YouTube / SoundCloud (tải local) ---------- */
+  function detectSource(raw){
+    let u; try{u=new URL(String(raw??"").trim());}catch{throw new Error("Link không hợp lệ.");}
+    const host=u.hostname.replace(/^www\.|^m\./,"");
+    if(host==="open.spotify.com"||host==="spotify.com"){
+      const m=u.pathname.match(/\/(?:intl-[a-z-]+\/)?(track|playlist|album|episode|show)\/([A-Za-z0-9]+)/);
+      if(!m) throw new Error("Link Spotify cần dạng track/playlist/album.");
+      return {source:"spotify",type:m[1],id:m[2],url:`https://open.spotify.com/${m[1]}/${m[2]}`};
+    }
+    if(String(raw).startsWith("spotify:")){
+      const m=String(raw).match(/^spotify:(track|playlist|album):([A-Za-z0-9]+)$/);
+      if(m) return {source:"spotify",type:m[1],id:m[2],url:`https://open.spotify.com/${m[1]}/${m[2]}`};
+    }
+    if(host==="soundcloud.com"||host==="on.soundcloud.com"||host==="soundcloud.app.goo.gl"){
+      const isPlaylist=/\/sets\//.test(u.pathname);
+      return {source:"soundcloud",type:isPlaylist?"playlist":"track",id:u.pathname,url:u.toString()};
+    }
+    if(host==="youtube.com"||host==="youtu.be"||host==="music.youtube.com"){
+      const list=u.searchParams.get("list");
+      const vid=host==="youtu.be"?u.pathname.slice(1):(u.searchParams.get("v")||(u.pathname.match(/\/(?:shorts|live)\/([\w-]+)/)||[])[1]);
+      if(list && !vid) return {source:"youtube",type:"playlist",id:list,url:`https://www.youtube.com/playlist?list=${list}`};
+      if(vid) return {source:"youtube",type:"track",id:vid,url:`https://www.youtube.com/watch?v=${vid}`};
+      throw new Error("Link YouTube cần video hoặc playlist.");
+    }
+    return {source:"link",type:"track",id:u.toString(),url:u.toString()};
+  }
+  async function oembed(url, source){
+    const all={
+      spotify:`https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`,
+      soundcloud:`https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(url)}`,
+      youtube:`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`};
+    const endpoints=source&&all[source]?[all[source]]:Object.values(all);
+    for(const ep of endpoints){
+      try{ const r=await fetch(ep,{signal:AbortSignal.timeout(12000)});
+        if(r.ok){ const d=await r.json(); if(d&&(d.title||d.thumbnail_url)) return d; } }catch{}
+    }
+    return null;
+  }
+  async function saveLink(rawUrl, playlistId){
+    const det=detectSource(rawUrl);
+    if(det.source!=="spotify") throw new Error("YouTube/SoundCloud được tải về máy bằng yt-dlp + ffmpeg, không lưu link phát nhúng. Hãy bấm Tải về & phát.");
+    let track=library.tracks.find(t=>t.sourceUrl===det.url);
+    if(!track){
+      const meta=await oembed(det.url,det.source);
+      track={id:randomUUID(),kind:"link",title:String(meta?.title||`${det.source} ${det.type}`).slice(0,300),
+        artist:String(meta?.author_name||det.source).slice(0,200),duration:null,
+        thumbnail:String(meta?.thumbnail_url||(det.source==="youtube"&&det.type==="track"?`https://i.ytimg.com/vi/${det.id}/hqdefault.jpg`:"")),sourceUrl:det.url,source:det.source,
+        embedUrl:"",linkType:det.type,playlist:"",file:"",format:"link",size:0,
+        favorite:false,addedAt:nowIso()};
+      library.tracks.push(track);
+    }
+    let pl=null;
+    if(playlistId){ pl=library.playlists.find(x=>x.id===playlistId); }
+    else if(det.type==="playlist"||det.type==="album"){
+      pl=library.playlists.find(x=>x.name===track.title);
+      if(!pl){ pl={id:randomUUID(),name:track.title.slice(0,120),trackIds:[],createdAt:nowIso()}; library.playlists.push(pl); }
+    }
+    if(pl && !pl.trackIds.includes(track.id)) pl.trackIds.push(track.id);
+    saveLibrary();
+    return {track,playlist:pl};
+  }
+  const stateView=()=>({tracks:library.tracks.map(trackView),playlists:library.playlists,
+    history:library.history.slice(0,50)});
+
+
+  const actions = {
+    async musicState() {
+      const [ytdlpVersion, ffmpegVersion] = await Promise.all([
+        toolVersion("yt-dlp"), toolVersion("ffmpeg")]);
+      return {
+        ...stateView(),
+        tools: { ytdlp: ytdlpVersion, ffmpeg: ffmpegVersion,
+          ytdlpBundledVersion: YTDLP_VERSION, ffmpegBundledVersion: FFMPEG_VERSION,
+          job: toolsJob },
+        importJob,
+        note: "YouTube/SoundCloud: dán link là app tự tải bằng yt-dlp + ffmpeg về máy rồi phát local. Spotify có DRM nên chỉ lưu link để mở/đăng nhập Spotify, không tải file. Chỉ nhập nội dung bạn có quyền sử dụng.",
+      };
+    },
+    async musicEnsureTools() {
+      const ff = await ensureFfmpeg();
+      const ytdlpVersion = await toolVersion("yt-dlp");
+      return { ...ff, ytdlp: ytdlpVersion, job: toolsJob,
+        message: ytdlpVersion
+          ? `yt-dlp ${ytdlpVersion} sẵn sàng. ${ff.message}`
+          : "Chưa thấy yt-dlp. Bản desktop đóng gói sẵn yt-dlp.exe; bản local web cần cài yt-dlp vào PATH." };
+    },
+    async musicToolsStatus() { return { job: toolsJob }; },
+    async musicPreview(args) { return preview(args.url); },
+    async musicImport(args) {
+      return startImport({ items: args.items, format: args.format, playlistId: args.playlistId || null,
+        playlistTitle: typeof args.playlistTitle === "string" ? args.playlistTitle.slice(0, 300) : "" });
+    },
+    async musicImportStatus() { return { importJob, ...stateView() }; },
+    async musicImportUrl(args) {
+      const det = detectSource(args.url);
+      if (det.source === "spotify") {
+        const { track, playlist } = await saveLink(args.url, args.playlistId || null);
+        return { started: false, spotify: true, ...stateView(), track: trackView(track), playlist,
+          message: `Đã lưu link Spotify "${track.title}". Spotify có DRM nên app không tải file; bấm Mở trong Spotify / đăng nhập Spotify để nghe đủ bài.` };
+      }
+      const pv = await preview(args.url);
+      if (pv.saveOnly) throw new Error("Nguồn này chỉ lưu link được.");
+      const items = pv.items.slice(0, MAX_IMPORT_TRACKS);
+      const r = await startImport({ items, format: args.format, playlistId: args.playlistId || null,
+        playlistTitle: pv.kind === "playlist" && !args.playlistId ? pv.title : "" });
+      return { ...r, kind: pv.kind, title: pv.title, total: items.length,
+        message: r.started ? `Đang tải ${items.length} bài bằng yt-dlp + ffmpeg…` : r.message };
+    },
+    async musicRetryImport(args) {
+      const failed = importJob.failedItems || [];
+      if (!failed.length) throw new Error("Không có bài lỗi để thử lại.");
+      return startImport({ items: failed, format: args?.format, playlistId: args?.playlistId || null, playlistTitle: "" });
+    },
+    async musicCancelImport() {
+      importCancelled = true;
+      if (importChild) { try { importChild.kill("SIGKILL"); } catch { /* ignore */ } }
+      return { message: "Đang hủy nhập nhạc…" };
+    },
+
+    async musicSaveLink(args){
+      const {track,playlist}=await saveLink(args.url,args.playlistId||null);
+      return {...stateView(),track:trackView(track),playlist,
+        message:`Đã lưu "${track.title}" vào thư viện${playlist?` · playlist "${playlist.name}"`:""}. Bấm phát ngay, không cần dán lại link.`};
+    },
+    async musicCreatePlaylist(args){
+      const name=String(args.name||"").trim().slice(0,120);
+      if(!name) throw new Error("Hãy nhập tên playlist.");
+      let pl=library.playlists.find(x=>x.name.toLowerCase()===name.toLowerCase());
+      if(!pl){pl={id:randomUUID(),name,trackIds:[],createdAt:nowIso()};library.playlists.push(pl);saveLibrary();}
+      return {...stateView(),playlist:pl,message:`Đã tạo playlist "${pl.name}".`};
+    },
+    async musicRenamePlaylist(args){
+      const pl=library.playlists.find(x=>x.id===args.id);
+      const name=String(args.name||"").trim().slice(0,120);
+      if(!pl||!name) throw new Error("Playlist hoặc tên mới không hợp lệ.");
+      pl.name=name; saveLibrary(); return {...stateView(),message:`Đã đổi tên thành "${name}".`};
+    },
+    async musicDeletePlaylist(args){
+      library.playlists=library.playlists.filter(x=>x.id!==args.id); saveLibrary();
+      return {...stateView(),message:"Đã xóa playlist (bài trong thư viện vẫn còn)."};
+    },
+    async musicAddToPlaylist(args){
+      const pl=library.playlists.find(x=>x.id===args.playlistId);
+      const t=library.tracks.find(x=>x.id===args.trackId);
+      if(!pl||!t) throw new Error("Không tìm thấy playlist hoặc bài.");
+      if(!pl.trackIds.includes(t.id)) pl.trackIds.push(t.id);
+      saveLibrary(); return {...stateView(),message:`Đã thêm "${t.title}" vào "${pl.name}".`};
+    },
+    async musicRemoveFromPlaylist(args){
+      const pl=library.playlists.find(x=>x.id===args.playlistId);
+      if(pl){pl.trackIds=pl.trackIds.filter(id=>id!==args.trackId);saveLibrary();}
+      return {...stateView(),message:"Đã bỏ bài khỏi playlist."};
+    },
+    async musicToggleFavorite(args){
+      const t=library.tracks.find(x=>x.id===args.id);
+      if(!t) throw new Error("Không tìm thấy bài.");
+      t.favorite=!t.favorite; saveLibrary();
+      return {...stateView(),message:t.favorite?`Đã yêu thích "${t.title}".`:`Đã bỏ yêu thích "${t.title}".`};
+    },
+    async musicPlayed(args){
+      if(library.tracks.some(t=>t.id===args.id)){
+        library.history=[{trackId:args.id,at:nowIso()},...library.history.filter(h=>h.trackId!==args.id)].slice(0,50);
+        saveLibrary();
+      }
+      return {history:library.history.slice(0,50)};
+    },
+    async musicDelete(args) {
+      const t = library.tracks.find((x) => x.id === args.id);
+      if (t) {
+        try { unlinkSync(join(FILES_DIR, basename(t.file))); } catch { /* ignore */ }
+        library.tracks = library.tracks.filter((x) => x.id !== args.id);
+        for(const pl of library.playlists) pl.trackIds=pl.trackIds.filter(id=>id!==args.id);
+        library.history=library.history.filter(h=>h.trackId!==args.id);
+        saveLibrary();
+      }
+      return { message: "Đã xóa bài khỏi thư viện.", ...stateView() };
+    },
+  };
+
+  /* ---------- HTTP: phát audio (range) + upload file local ---------- */
+  async function handleHttp(req, res, url) {
+    if (req.method === "GET" && url.pathname.startsWith("/music/files/")) {
+      const id = decodeURIComponent(url.pathname.slice("/music/files/".length));
+      const t = library.tracks.find((x) => x.id === id);
+      if (!t) { res.writeHead(404); res.end("Không tìm thấy bài."); return true; }
+      const filePath = join(FILES_DIR, basename(t.file));
+      if (!existsSync(filePath)) { res.writeHead(404); res.end("File nhạc đã mất."); return true; }
+      const size = statSync(filePath).size;
+      const type = MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+      const range = req.headers.range;
+      const m = typeof range === "string" && range.match(/bytes=(\d*)-(\d*)/);
+      if (m) {
+        const start = m[1] ? Number(m[1]) : 0;
+        const end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+        if (start > end || start >= size) {
+          res.writeHead(416, { "Content-Range": `bytes */${size}` }); res.end(); return true;
+        }
+        res.writeHead(206, { "Content-Type": type, "Accept-Ranges": "bytes",
+          "Content-Range": `bytes ${start}-${end}/${size}`,
+          "Content-Length": end - start + 1 });
+        createReadStream(filePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { "Content-Type": type, "Accept-Ranges": "bytes",
+          "Content-Length": size });
+        createReadStream(filePath).pipe(res);
+      }
+      return true;
+    }
+    if (req.method === "POST" && url.pathname === "/music/upload") {
+      const name = decodeURIComponent(String(req.headers["x-file-name"] ?? "track.mp3"));
+      const tmp = join(FILES_DIR, `.upload-${randomUUID()}`);
+      let size = 0; let tooBig = false;
+      await new Promise((resolve, reject) => {
+        const ws = createWriteStream(tmp);
+        req.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > MAX_LOCAL_BYTES) { tooBig = true; req.destroy(); ws.destroy(); resolve(); }
+        });
+        req.pipe(ws);
+        ws.on("finish", resolve);
+        ws.on("error", reject);
+        req.on("error", resolve);
+      });
+      const send = (status, body) => {
+        const payload = JSON.stringify(body);
+        res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(payload);
+      };
+      if (tooBig) {
+        try { unlinkSync(tmp); } catch { /* ignore */ }
+        send(413, { ok: false, message: "File nhạc quá lớn (tối đa 200MB)." });
+        return true;
+      }
+      try {
+        const track = await importLocalFile(name, tmp);
+        send(200, { ok: true, data: { track: trackView(track),
+          message: `Đã thêm "${track.title}" vào thư viện.` } });
+      } catch (e) {
+        try { unlinkSync(tmp); } catch { /* ignore */ }
+        send(200, { ok: false, message: e?.message ?? String(e) });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  return { actions, handleHttp };
+}

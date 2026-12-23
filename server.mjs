@@ -4,7 +4,9 @@
 // Ollama chạy local. AI tích hợp của nền tảng Muse không chạy ngoài Muse.
 // Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, createReadStream, statSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { readFile } from "node:fs/promises";
@@ -12,6 +14,7 @@ import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unzipSync, strFromU8 } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
+import { createMusic } from "./music.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 // App desktop truyền STUDYAPP_DATA_DIR = thư mục userData để dữ liệu bền qua cập nhật.
@@ -30,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.4.4";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.5.0";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -83,6 +86,7 @@ const nextId = (table) => {
   return db.seq[table];
 };
 const nowIso = () => new Date().toISOString();
+const music = createMusic({ DATA_DIR, ROOT, nowIso });
 const find = (table, id) => db[table].find((r) => r.id === id);
 const removeWhere = (table, pred) => { db[table] = db[table].filter((r) => !pred(r)); };
 
@@ -2131,6 +2135,12 @@ const actions = {
 
   async deleteCourse(args) { deleteCourseData(args.id); return okMsg("Đã xóa môn học."); },
 
+  async reorderCourses(args) {
+    const ids = Array.isArray(args.ids) ? args.ids.filter((id) => Number.isInteger(id)) : [];
+    ids.forEach((id, i) => { const row = find("courses", id); if (row) row.sort = i; });
+    return okMsg("Đã sắp xếp lại kệ sách.");
+  },
+
   async saveWeek(args) {
     const title = reqStr(args.title, "Tên tuần", 160).trim();
     if (!title) throw new Error("Tên tuần/chương không được để trống.");
@@ -2828,6 +2838,8 @@ const actions = {
   },
 };
 
+Object.assign(actions, music.actions);
+
 /* ---------------- HTTP server ---------------- */
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -2855,6 +2867,7 @@ async function serveFile(res, filePath) {
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (await music.handleHttp(req, res, url)) return;
     if (req.method === "POST" && url.pathname === "/actions") {
       const chunks = [];
       let size = 0;

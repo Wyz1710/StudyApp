@@ -170,3 +170,26 @@ switch between Vietnamese and English. All data stays on your machine.
 Download the Windows installer from
 [Releases](https://github.com/Wyz1710/StudyApp/releases/latest), or run from
 source with Node.js 20+ (`npm install --omit=dev && node server.mjs`).
+
+
+## Hộp nhạc retro (v1.5.0)
+
+Phòng học cozy lofi: môn là sách thật trên kệ gỗ (kéo thả đổi chỗ), học trên
+cuốn vở giấy kem, góc bàn có máy cassette retro mint/cam/kem — bấm mở
+playlist, đóng lại nhạc vẫn phát nền.
+
+- Dán link **YouTube / SoundCloud** (track hoặc playlist) rồi bấm
+  **Tải về & phát**: app tự tải bằng **yt-dlp**, chuyển MP3/M4A bằng
+  **ffmpeg**, lưu file + thư viện/playlist trên máy và phát local — không
+  dùng player nhúng nên không bị chặn autoplay/nhúng. Có tiến trình %,
+  lỗi rõ + nút thử lại bài lỗi, chuyển bài/hết bài tự phát tiếp, shuffle,
+  repeat, tua, âm lượng. Xem trước vẫn có để chọn tối đa 50 bài.
+- **Spotify có DRM**: app chỉ lưu link vào thư viện/playlist và mở/đăng
+  nhập Spotify để nghe; không tải file, không vòng DRM.
+- **yt-dlp 2026.12.12** đóng gói kèm app Windows (sha256
+  `4ecf269c…c76b6`, nguồn github.com/yt-dlp/yt-dlp; binary không nằm trong
+  source — `desktop/fetch-tools.mjs` tải + verify trước khi build).
+- **ffmpeg 9.1 essentials** (gyan.dev) nặng ~119MB nên app tải lần đầu vào
+  thư mục dữ liệu, verify sha256 `b9bbbb3a…58fd` rồi mới giải nén.
+- Nhạc lưu trên máy (`music/`), không vào backup JSON. Chỉ nhập nội dung
+  bạn có quyền sử dụng.

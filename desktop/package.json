@@ -11,6 +11,10 @@
         "to": "server/server.mjs"
       },
       {
+        "from": "../music.mjs",
+        "to": "server/music.mjs"
+      },
+      {
         "from": "../public",
         "to": "server/public"
       },
@@ -21,6 +25,10 @@
       {
         "from": "../node_modules/unpdf",
         "to": "server/node_modules/unpdf"
+      },
+      {
+        "from": "tools-bin/yt-dlp.exe",
+        "to": "server/tools/yt-dlp.exe"
       }
     ],
     "files": [
@@ -68,6 +76,6 @@
     "dist:win:portable": "electron-builder --win portable --x64",
     "dist:win": "electron-builder --win dir portable --x64"
   },
-  "version": "1.4.4",
+  "version": "1.5.0",
   "productName": "StudyApp"
 }

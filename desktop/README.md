@@ -9,13 +9,13 @@ không cần cài Node.js.
 
 Tải ở mục Releases của repo:
 
-- `StudyApp-Setup-v1.4.4.exe` — **bản cài đặt khuyên dùng**: cài per-user
+- `StudyApp-Setup-v1.5.0.exe` — **bản cài đặt khuyên dùng**: cài per-user
   vào `%LOCALAPPDATA%\Programs\StudyApp` (không cần admin), shortcut Start
   Menu (Windows Search tìm thấy "StudyApp") + Desktop tùy chọn, hiện trong
   Control Panel / Settings > Apps, gỡ cài đặt mặc định giữ dữ liệu học.
-- `StudyApp-v1.4.4-win-portable.exe` — app 1 file, bấm chạy luôn, không cài
+- `StudyApp-v1.5.0-win-portable.exe` — app 1 file, bấm chạy luôn, không cài
   (không có trong Start Menu/Control Panel).
-- `StudyApp-v1.4.4-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
+- `StudyApp-v1.5.0-win-x64.zip` — bản thư mục, giải nén chạy `StudyApp.exe`.
 
 App chưa ký số: SmartScreen cảnh báo lần đầu thì **More info → Run anyway**.
 Dữ liệu lưu tại `%APPDATA%\StudyApp\data` (môn, tài liệu, flashcard, cài đặt
@@ -37,12 +37,12 @@ npm start                  # mở app (server lấy từ thư mục cha)
 ```bash
 cd desktop
 npm run dist:win           # win-unpacked (dir) + portable, x64 -> desktop/dist/
-node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.4.4
+node embed-icon.cjs dist/win-unpacked/StudyApp.exe assets/icon.ico 1.5.0
 # Installer NSIS (makensis chạy được trên Linux, không cần Wine):
-makensis -DVERSION=1.4.4 -DAPP_DIR=dist/win-unpacked \
-  -DOUT_FILE=../../StudyApp-Setup-v1.4.4.exe \
+makensis -DVERSION=1.5.0 -DAPP_DIR=dist/win-unpacked \
+  -DOUT_FILE=../../StudyApp-Setup-v1.5.0.exe \
   -DESTIMATED_SIZE_KB=$(du -sk dist/win-unpacked | cut -f1) installer.nsi
-# Bản zip thư mục: nén dist/win-unpacked thành StudyApp-v1.4.4-win-x64.zip
+# Bản zip thư mục: nén dist/win-unpacked thành StudyApp-v1.5.0-win-x64.zip
 ```
 
 - `server.mjs`, `public/` và `node_modules/{fflate,unpdf}` được đưa vào
