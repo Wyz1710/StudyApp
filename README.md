@@ -192,3 +192,17 @@ playlist, đóng lại nhạc vẫn phát nền.
   `b9bbbb3a…58fd`) rồi mới dùng — bộ cài vì thế nhẹ hơn nhiều.
 - Nhạc lưu trên máy (`music/`), không vào backup JSON. Chỉ nhập nội dung
   bạn có quyền sử dụng.
+
+## v1.5.1 — giao diện Muse Space + phát stream ngay
+
+- Trang chủ desktop đồng bộ bản Muse Space: tường chàm, cửa sổ mưa neon
+  rèm đỏ gạch, kệ gỗ dây đèn 14 bóng (sách flex-grow, decor từng tầng),
+  bàn gỗ vở xoắn giấy kem + boombox mint element thật (loa mute, cassette
+  LOFI TAPE mở playlist, phím prev/play/next, núm volume). Font Be Vietnam
+  Pro / Caveat / JetBrains Mono đóng gói offline.
+- Nhạc: dán link **video đơn** (kể cả kèm `list`/mix/radio) chỉ lấy đúng
+  1 bài, **phát stream ngay** qua proxy local (resolve yt-dlp + cache TTL,
+  forward Range để seek, hết hạn tự resolve lại, có file local thì ưu tiên
+  local), file **tải nền tùy chọn** về thư viện. **Playlist thật** mới hỏi
+  chọn số bài. Nguyên lý proxy/cache/fallback học từ kiến trúc riff
+  (AGPL — chỉ học nguyên lý, không copy code).

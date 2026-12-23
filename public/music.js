@@ -74,9 +74,13 @@
   var transport = el("span", "mb-transport");
   transport.appendChild(prevBtn); transport.appendChild(playBtn); transport.appendChild(nextBtn);
   controls.appendChild(transport);
-  controls.appendChild(seek); controls.appendChild(timeEl);
 
   var panel = el("div", "mb-panel");
+  // Tua bài nằm trong panel (trang chủ tua bằng cách kéo kim tuner trên mặt máy).
+  var seekRow = el("div", "mb-row mb-seekrow");
+  seekRow.appendChild(el("span", "mb-seeklabel", lang === "en" ? "Seek" : "Tua bài"));
+  seekRow.appendChild(seek); seekRow.appendChild(timeEl);
+  panel.appendChild(seekRow);
   panel.appendChild(el("h3", null, T.import));
   var urlRow = el("div", "mb-row");
   var urlInput = el("input", "mb-input"); urlInput.placeholder = T.url;
@@ -85,9 +89,15 @@
   urlRow.appendChild(urlInput); urlRow.appendChild(previewBtn);
   panel.appendChild(urlRow);
   var saveRow = el("div", "mb-row"); saveRow.style.marginTop = "8px";
-  var saveBtn = el("button", "mb-action", lang==="en" ? "⬇ Download & play" : "⬇ Tải về & phát"); saveBtn.type="button";
+  var saveBtn = el("button", "mb-action", lang==="en" ? "▶ Play now" : "▶ Phát ngay"); saveBtn.type="button";
+  saveBtn.title = lang==="en" ? "Single video plays instantly as stream; a real playlist asks how many tracks" : "Video đơn phát stream ngay; playlist thật sẽ hỏi chọn số bài";
   var savePl = el("select", "mb-select"); savePl.setAttribute("aria-label","Playlist lưu vào");
-  saveRow.appendChild(saveBtn); saveRow.appendChild(savePl); panel.appendChild(saveRow);
+  var bgLabel = el("label", "mb-bgdl");
+  var bgCheck = el("input"); bgCheck.type = "checkbox"; bgCheck.checked = true;
+  bgLabel.appendChild(bgCheck);
+  bgLabel.appendChild(document.createTextNode(lang==="en" ? " Download in background" : " Tải nền về thư viện"));
+  bgLabel.title = lang==="en" ? "Optional: save the file to your library while streaming" : "Tùy chọn: lưu file về thư viện trong lúc nghe stream";
+  saveRow.appendChild(saveBtn); saveRow.appendChild(savePl); saveRow.appendChild(bgLabel); panel.appendChild(saveRow);
   var spotifyRow = el("div", "mb-row"); spotifyRow.style.marginTop = "8px";
   var spotifyLoginBtn = el("button", "mb-action ghost", lang==="en" ? "Log in to Spotify in app" : "Đăng nhập Spotify trong app"); spotifyLoginBtn.type="button";
   spotifyLoginBtn.title = lang==="en" ? "Sign in once; session is kept in the app so Premium can play full tracks" : "Đăng nhập một lần, app giữ phiên để Premium phát đủ bài";
@@ -101,8 +111,8 @@
   });
   spotifyRow.appendChild(spotifyLoginBtn); spotifyRow.appendChild(spotifyOpenBtn); panel.appendChild(spotifyRow);
   panel.appendChild(el("p", "mb-note", lang==="en"
-    ? "YouTube/SoundCloud links are downloaded with yt-dlp + ffmpeg and played locally. Spotify has DRM: links are saved to open/sign in to Spotify, no file download."
-    : "Link YouTube/SoundCloud sẽ tự tải bằng yt-dlp + ffmpeg về máy rồi phát local. Spotify có DRM: chỉ lưu link để mở/đăng nhập Spotify, không tải file."));
+    ? "A single video link plays instantly as a stream (list/mix/radio ignored); the file downloads in the background. A real playlist asks how many tracks to import. Spotify has DRM: links only."
+    : "Link video đơn phát stream ngay (bỏ list/mix/radio), file tải nền về thư viện. Playlist thật mới hỏi chọn số bài. Spotify có DRM: chỉ lưu link."));
   var embedPlaying=false, lastAdvanceAt=0;
   function advance(auto){
     var now=Date.now(); if(now-lastAdvanceAt<1200)return; lastAdvanceAt=now;
@@ -159,14 +169,17 @@
   face.innerHTML =
     '<span class="mb-handle" aria-hidden="true"></span>' +
     '<span class="mb-antenna" aria-hidden="true"></span>' +
-    '<span class="mb-tuner" aria-hidden="true"><i></i></span>' +
-    '<button type="button" class="mb-speaker left" aria-label="Phát / tạm dừng"><i></i></button>' +
-    '<button type="button" class="mb-cassette" aria-label="Mở playlist / nhập nhạc">' +
-      '<span class="mb-tape-label">RAINY MIX</span>' +
-      '<span class="mb-reel"></span><span class="mb-reel"></span>' +
-      '<span class="mb-tape-line"></span></button>' +
-    '<button type="button" class="mb-speaker right" aria-label="Phát / tạm dừng"><i></i></button>' +
-    '<span class="mb-face-brand" aria-hidden="true">STUDY&nbsp;SOUND</span>';
+    '<div class="mb-tuner" role="slider" tabindex="0" aria-label="Tua bài" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+      '<span class="mb-ticks" aria-hidden="true"></span><i class="mb-needle" aria-hidden="true"></i>' +
+      '<span class="mb-lcd"><b class="mb-led" aria-hidden="true"></b>' +
+      '<span class="mb-lcd-name"></span><span class="mb-lcd-time">0:00 / --:--</span></span></div>' +
+    '<button type="button" class="mb-speaker left" aria-label="Tắt / mở tiếng"><i></i></button>' +
+    '<button type="button" class="mb-cassette" aria-label="Mở thư viện nhạc">' +
+      '<span class="mb-tape-label">lofi tape</span>' +
+      '<span class="mb-tape-window"><span class="mb-roll left"></span><span class="mb-roll right"></span>' +
+      '<span class="mb-reel left"></span><span class="mb-reel right"></span></span>' +
+      '<span class="mb-screws" aria-hidden="true"><i></i><i></i><i></i></span></button>' +
+    '<button type="button" class="mb-speaker right" aria-label="Tắt / mở tiếng"><i></i></button>';
   body.appendChild(stage); body.appendChild(controls); body.appendChild(panel);
   box.appendChild(lid); box.appendChild(face); box.appendChild(body);
   document.body.appendChild(box);
@@ -354,6 +367,21 @@
   audio.addEventListener("play", renderNow);
   audio.addEventListener("pause", function () { renderNow(); renderList(); });
   audio.addEventListener("ended", function () { advance(true); });
+  var streamRetriedFor = null;
+  audio.addEventListener("error", function () {
+    var t = currentTrack();
+    if (!t || !t.url || t.url.indexOf("/music/stream/") !== 0) return;
+    if (streamRetriedFor !== t.id) {
+      streamRetriedFor = t.id;
+      setStatus(lang==="en" ? "Stream expired — resolving again…" : "Stream hết hạn — đang lấy lại…");
+      audio.src = t.url + "?fresh=1"; audio.load();
+      audio.play().catch(function(){});
+    } else {
+      setStatus(lang==="en"
+        ? "Could not stream this track. Try again, a SoundCloud link, or a local file."
+        : "Không stream được bài này. Thử lại, dán link SoundCloud, hoặc thêm file local.");
+    }
+  });
 
   function renderPreview() {
     previewBox.textContent = "";
@@ -438,10 +466,19 @@
     saveBtn.disabled = true;
     var isSpotify=/open\.spotify\.com\/|spotify:(track|playlist|album):/.test(url);
     setStatus(isSpotify ? (lang==="en"?"Saving Spotify link…":"Đang lưu link Spotify…")
-      : (lang==="en"?"Downloading with yt-dlp + ffmpeg…":"Đang tải bằng yt-dlp + ffmpeg…"), 0);
-    api("musicImportUrl", { url: url, playlistId: savePl.value || null }).then(function (r) {
-      applyState(r); setStatus(r.message, r.started ? 0 : null);
-      if (r.started) { urlInput.value=""; pollImport(true); }
+      : (lang==="en"?"Resolving stream — playing in a moment…":"Đang lấy stream — phát ngay đây…"), 0);
+    api("musicImportUrl", { url: url, playlistId: savePl.value || null,
+      downloadBackground: bgCheck.checked }).then(function (r) {
+      applyState(r); setStatus(r.message, r.background ? 0 : null);
+      if (r.needsChoice) {
+        // Playlist thật: hiện danh sách chọn số bài, chưa tải gì cả.
+        previewItems = r.items || []; previewTitle = r.title || "";
+        renderPreview(); box.classList.add("open");
+      } else if (r.track && r.track.url) {
+        urlInput.value=""; previewItems=[]; renderPreview();
+        playTrack(r.track.id, true); // phát stream ngay, không chờ tải nền
+        if (r.background) pollImport(false);
+      } else if (r.started) { urlInput.value=""; pollImport(true); }
       else if (r.needTools) { pollTools(function(){ importUrlFlow(url); }); }
       else if (r.spotify) { urlInput.value=""; }
     }).catch(function (e) { setStatus(e.message); })
