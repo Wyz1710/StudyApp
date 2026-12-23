@@ -3,7 +3,7 @@
     "fflate": "0.8.2",
     "unpdf": "1.4.0"
   },
-  "description": "App học tập chạy local: upload tài liệu, tạo tóm tắt/mindmap/flashcard/quiz/bài tập/luyện thi bằng Gemini API hoặc Ollama, compiler trong app.",
+  "description": "Local-first study application for generating learning content from course materials.",
   "engines": {
     "node": ">=20"
   },
