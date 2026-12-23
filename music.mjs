@@ -1,8 +1,7 @@
 // Nhạc cozy: nhập bằng yt-dlp + chuyển đổi bằng ffmpeg, thư viện local.
-// yt-dlp.exe được đóng gói kèm app Windows (desktop/tools-bin, tải bằng
-// desktop/fetch-tools.mjs, verify sha256). ffmpeg bản Windows essentials
-// khá nặng (~119MB zip) nên tải lần đầu vào thư mục dữ liệu, verify sha256
-// theo bản ghim dưới đây rồi mới giải nén ffmpeg.exe/ffprobe.exe.
+// Cả yt-dlp.exe (~23MB, không nén được) lẫn ffmpeg essentials (~119MB zip)
+// đều tải lần đầu vào thư mục dữ liệu để bộ cài nhẹ, verify sha256 theo
+// bản ghim dưới đây rồi mới dùng/giải nén.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync,
   unlinkSync, createWriteStream, createReadStream, statSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -12,6 +11,7 @@ import { unzipSync } from "fflate";
 
 export const YTDLP_VERSION = "2026.12.12";
 export const YTDLP_EXE_SHA256 = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6";
+export const YTDLP_EXE_URL = `https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp.exe`;
 export const FFMPEG_VERSION = "9.1";
 export const FFMPEG_ZIP_URL = "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip";
 export const FFMPEG_ZIP_SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
@@ -115,8 +115,45 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
     } catch { return null; }
   }
 
-  /* ---------- tải ffmpeg lần đầu (verify sha256) ---------- */
+  /* ---------- tải yt-dlp / ffmpeg lần đầu (verify sha256) ---------- */
   let toolsJob = { state: "idle", percent: 0, message: "" };
+  let ytdlpDownload = null;
+  async function ensureYtDlp() {
+    const present = toolPresent("yt-dlp");
+    if (present === true) return { ok: true, message: "yt-dlp đã sẵn sàng." };
+    if (present === null && await toolVersion("yt-dlp")) {
+      return { ok: true, message: "yt-dlp đã có trên máy." };
+    }
+    if (!isWin) {
+      return { ok: false, message: "Chưa có yt-dlp trên máy. Hãy cài yt-dlp rồi mở lại app (bản Windows app tự tải giúp bạn)." };
+    }
+    if (!ytdlpDownload) {
+      toolsJob = { state: "downloading", percent: 0, message: "Đang tải yt-dlp (lần đầu, khoảng 23MB)…" };
+      ytdlpDownload = (async () => {
+        const res = await fetch(YTDLP_EXE_URL);
+        if (!res.ok || !res.body) throw new Error(`Máy chủ yt-dlp trả lỗi ${res.status}.`);
+        const total = Number(res.headers.get("content-length")) || 0;
+        const chunks = []; let got = 0;
+        for await (const chunk of res.body) {
+          chunks.push(Buffer.from(chunk)); got += chunk.length;
+          if (total) toolsJob.percent = Math.min(99, Math.round((got / total) * 100));
+        }
+        const bytes = Buffer.concat(chunks);
+        if (createHash("sha256").update(bytes).digest("hex") !== YTDLP_EXE_SHA256) {
+          throw new Error("File yt-dlp tải về sai mã kiểm tra sha256, đã hủy để an toàn. Hãy thử lại.");
+        }
+        const tmp = join(TOOLS_DIR, `yt-dlp.exe.tmp-${process.pid}`);
+        writeFileSync(tmp, bytes);
+        renameSync(tmp, join(TOOLS_DIR, "yt-dlp.exe"));
+        toolsJob = { state: "ready", percent: 100, message: `yt-dlp ${YTDLP_VERSION} đã sẵn sàng.` };
+      })().catch((e) => {
+        toolsJob = { state: "error", percent: 0, message: `Tải yt-dlp thất bại: ${e?.message ?? e}` };
+        throw e;
+      }).finally(() => { ytdlpDownload = null; });
+    }
+    try { await ytdlpDownload; } catch (e) { return { ok: false, message: e?.message ?? String(e) }; }
+    return { ok: true, message: toolsJob.message };
+  }
   async function ensureFfmpeg() {
     const present = toolPresent("ffmpeg");
     if (present === true) return { ok: true, message: "ffmpeg đã sẵn sàng." };
@@ -200,6 +237,8 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
           duration:null,thumbnail:String(meta?.thumbnail_url||""),url:det.url,source:"spotify"}]};
     }
     const url = cleanUrl(rawUrl);
+    const yd = await ensureYtDlp();
+    if (!yd.ok) throw new Error(yd.message);
     const ytdlp = findTool("yt-dlp");
     const r = await run(ytdlp, ["--dump-single-json", "--flat-playlist", "--no-warnings",
       "--skip-download", "--playlist-end", String(MAX_PLAYLIST_PREVIEW), url],
@@ -323,6 +362,8 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       .filter((i) => i && typeof i.url === "string" && i.url);
     if (!list.length) throw new Error("Chưa chọn bài nào để nhập.");
     const fmt = format === "m4a" ? "m4a" : "mp3";
+    const yd = await ensureYtDlp();
+    if (!yd.ok) throw new Error(yd.message);
     const ff = await ensureFfmpeg();
     if (!ff.ok) throw new Error(ff.message);
     if (toolsJob.state === "downloading") {
@@ -477,12 +518,12 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       };
     },
     async musicEnsureTools() {
+      const yd = await ensureYtDlp();
+      if (!yd.ok) return { ...yd, ytdlp: null, job: toolsJob };
       const ff = await ensureFfmpeg();
       const ytdlpVersion = await toolVersion("yt-dlp");
       return { ...ff, ytdlp: ytdlpVersion, job: toolsJob,
-        message: ytdlpVersion
-          ? `yt-dlp ${ytdlpVersion} sẵn sàng. ${ff.message}`
-          : "Chưa thấy yt-dlp. Bản desktop đóng gói sẵn yt-dlp.exe; bản local web cần cài yt-dlp vào PATH." };
+        message: `yt-dlp ${ytdlpVersion ?? YTDLP_VERSION} sẵn sàng. ${ff.message}` };
     },
     async musicToolsStatus() { return { job: toolsJob }; },
     async musicPreview(args) { return preview(args.url); },

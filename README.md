@@ -186,10 +186,9 @@ playlist, đóng lại nhạc vẫn phát nền.
   repeat, tua, âm lượng. Xem trước vẫn có để chọn tối đa 50 bài.
 - **Spotify có DRM**: app chỉ lưu link vào thư viện/playlist và mở/đăng
   nhập Spotify để nghe; không tải file, không vòng DRM.
-- **yt-dlp 2026.12.12** đóng gói kèm app Windows (sha256
-  `4ecf269c…c76b6`, nguồn github.com/yt-dlp/yt-dlp; binary không nằm trong
-  source — `desktop/fetch-tools.mjs` tải + verify trước khi build).
-- **ffmpeg 9.1 essentials** (gyan.dev) nặng ~119MB nên app tải lần đầu vào
-  thư mục dữ liệu, verify sha256 `b9bbbb3a…58fd` rồi mới giải nén.
+- **yt-dlp 2026.12.12** (~23MB, nguồn github.com/yt-dlp/yt-dlp) và
+  **ffmpeg 9.1 essentials** (gyan.dev, ~119MB) app tự tải lần đầu vào thư
+  mục dữ liệu khi nhập nhạc, verify sha256 (`4ecf269c…c76b6` /
+  `b9bbbb3a…58fd`) rồi mới dùng — bộ cài vì thế nhẹ hơn nhiều.
 - Nhạc lưu trên máy (`music/`), không vào backup JSON. Chỉ nhập nội dung
   bạn có quyền sử dụng.

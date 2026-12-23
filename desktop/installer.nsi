@@ -12,6 +12,7 @@
 Unicode True
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 
 !ifndef VERSION
   !define VERSION "1.5.0"

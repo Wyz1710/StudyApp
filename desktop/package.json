@@ -25,10 +25,6 @@
       {
         "from": "../node_modules/unpdf",
         "to": "server/node_modules/unpdf"
-      },
-      {
-        "from": "tools-bin/yt-dlp.exe",
-        "to": "server/tools/yt-dlp.exe"
       }
     ],
     "files": [
@@ -59,7 +55,12 @@
           "target": "portable"
         }
       ]
-    }
+    },
+    "electronLanguages": [
+      "en-US",
+      "vi"
+    ],
+    "compression": "maximum"
   },
   "description": "StudyApp — app học tập desktop cho Windows: upload tài liệu, tạo flashcard/quiz/bài tập/luyện thi bằng Gemini API hoặc Ollama.",
   "devDependencies": {
