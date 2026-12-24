@@ -33,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.5.2";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.0";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -2856,7 +2856,8 @@ function sendJson(res, status, body) {
 async function serveFile(res, filePath) {
   try {
     const content = await readFile(filePath);
-    res.writeHead(200, { "Content-Type": MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream" });
+    res.writeHead(200, { "Content-Type": MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream",
+      "Cache-Control": "no-cache" });
     res.end(content);
   } catch {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });

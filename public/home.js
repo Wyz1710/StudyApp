@@ -143,12 +143,14 @@
     var homeEl = document.querySelector(".cozy-home");
     // Máy nằm trên thẻ bàn ở trang chủ; rời trang chủ thì về dock cố định.
     // (React gỡ cozy-home sẽ kéo theo máy -> cứu máy về body ngay.)
-    if (homeEl && box.parentNode !== homeEl) homeEl.appendChild(box);
+    if (homeEl && box.parentNode !== homeEl && !document.body.classList.contains("sa-home3d")) homeEl.appendChild(box);
     if (!homeEl && box.parentNode !== document.body) document.body.appendChild(box);
     var face = box.querySelector(".mb-face");
     var transport = box.querySelector(".mb-transport");
     var controls = box.querySelector(".mb-controls");
-    var home = !!homeEl;
+    // Trang chủ 3D dùng player kem gọn: transport ở .mb-controls như dock,
+    // không kéo về mặt boombox 2D (home3d.js cũng giữ nó ở controls).
+    var home = !!homeEl && !document.body.classList.contains("sa-home3d");
     if (face && !face.querySelector(".mb-keyrow")) {
       var keyrow = el("div", "mb-keyrow");
       keyrow.appendChild(el("span", "mb-brand", "LOFI-900"));

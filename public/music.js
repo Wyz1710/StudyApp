@@ -10,7 +10,7 @@
     importSel: "Import selected", local: "Add audio file", library: "Library",
     note: "Only import content you may use · stored on this machine",
     tools: "Download music tools", cancel: "Cancel", del: "Delete track",
-    shuffle: "Shuffle", repeat: "Repeat", queue: "Up next",
+    shuffle: "Shuffle", repeat: "Repeat", queue: "Up next", close: "Collapse", closePanel: "Collapse music panel (Esc) — player stays visible, music keeps playing",
   } : {
     box: "Hộp nhạc retro", empty: "Chưa có bài nào — mở nắp hộp để nhập nhạc.",
     import: "Nhập nhạc", url: "Dán link Spotify / SoundCloud / YouTube…",
@@ -18,7 +18,7 @@
     importSel: "Nhập bài đã chọn", local: "Thêm file audio", library: "Thư viện nhạc",
     note: "Chỉ nhập nội dung bạn có quyền dùng · lưu trên máy này",
     tools: "Tải công cụ nhạc", cancel: "Hủy", del: "Xóa bài",
-    shuffle: "Phát ngẫu nhiên", repeat: "Lặp lại", queue: "Hàng đợi",
+    shuffle: "Phát ngẫu nhiên", repeat: "Lặp lại", queue: "Hàng đợi", close: "Thu gọn", closePanel: "Thu gọn panel nhạc (Esc) — máy vẫn hiện, nhạc vẫn phát",
   };
 
   function el(tag, cls, text) {
@@ -76,6 +76,16 @@
   controls.appendChild(transport);
 
   var panel = el("div", "mb-panel");
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", T.box);
+  // Thanh tiêu đề dính trên cùng panel: nút đóng luôn nhìn thấy kể cả khi cuộn.
+  var panelHead = el("div", "mb-panel-head");
+  panelHead.appendChild(el("span", "mb-panel-title", "♪ " + T.box));
+  var closeBtn = el("button", "mb-close", "✕ " + T.close);
+  closeBtn.type = "button"; closeBtn.title = T.closePanel;
+  closeBtn.setAttribute("aria-label", T.closePanel);
+  panelHead.appendChild(closeBtn);
+  panel.appendChild(panelHead);
   // Tua bài nằm trong panel (trang chủ tua bằng cách kéo kim tuner trên mặt máy).
   var seekRow = el("div", "mb-row mb-seekrow");
   seekRow.appendChild(el("span", "mb-seeklabel", lang === "en" ? "Seek" : "Tua bài"));
@@ -93,16 +103,16 @@
   saveBtn.title = lang==="en" ? "Single video plays instantly as stream; a real playlist asks how many tracks" : "Video đơn phát stream ngay; playlist thật sẽ hỏi chọn số bài";
   var savePl = el("select", "mb-select"); savePl.setAttribute("aria-label","Playlist lưu vào");
   var bgLabel = el("label", "mb-bgdl");
-  var bgCheck = el("input"); bgCheck.type = "checkbox"; bgCheck.checked = true;
+  var bgCheck = el("input"); bgCheck.type = "checkbox"; bgCheck.checked = false; // mặc định KHÔNG tải file, chỉ stream
   bgLabel.appendChild(bgCheck);
-  bgLabel.appendChild(document.createTextNode(lang==="en" ? " Download in background" : " Tải nền về thư viện"));
-  bgLabel.title = lang==="en" ? "Optional: save the file to your library while streaming" : "Tùy chọn: lưu file về thư viện trong lúc nghe stream";
+  bgLabel.appendChild(document.createTextNode(lang==="en" ? " Download to library (optional)" : " Tải về thư viện (tùy chọn)"));
+  bgLabel.title = lang==="en" ? "Off by default: streaming does not download any file. Turn on to also save files to your library." : "Mặc định tắt: nghe stream không tải file nào. Bật lên mới lưu file về thư viện.";
   var importPlBtn = el("button", "mb-action", lang==="en" ? "Import playlist" : "Import playlist"); importPlBtn.type="button";
   importPlBtn.title = lang==="en" ? "Paste a YouTube/Spotify playlist link, preview and choose tracks" : "Dán link playlist YouTube/Spotify, xem trước rồi chọn bài import";
   saveRow.appendChild(saveBtn); saveRow.appendChild(importPlBtn); saveRow.appendChild(savePl); saveRow.appendChild(bgLabel); panel.appendChild(saveRow);
   panel.appendChild(el("p", "mb-note", lang==="en"
-    ? "A single video link plays instantly as a stream (list/mix/radio ignored); the file downloads in the background. A real playlist asks how many tracks to import. Spotify links are matched to YouTube and play instantly, no Spotify sign-in needed."
-    : "Link video đơn phát stream ngay (bỏ list/mix/radio), file tải nền về thư viện. Playlist thật mới hỏi chọn số bài. Link Spotify tự khớp sang YouTube để phát ngay, không cần đăng nhập Spotify."));
+    ? "A single video link plays instantly as a stream (list/mix/radio ignored) and does NOT download any file. Files are saved only if you turn on \"Download to library\" or tap ⬇ on a track. Spotify links are matched to YouTube and play instantly, no Spotify sign-in needed."
+    : "Link video đơn phát stream ngay (bỏ list/mix/radio), KHÔNG tự tải file. Chỉ khi bật \"Tải về thư viện\" hoặc bấm ⬇ ở từng bài mới tải. Playlist thật mới hỏi chọn số bài. Link Spotify tự khớp sang YouTube để phát ngay, không cần đăng nhập Spotify."));
   var embedPlaying=false, lastAdvanceAt=0;
   function advance(auto){
     var now=Date.now(); if(now-lastAdvanceAt<1200)return; lastAdvanceAt=now;
@@ -174,6 +184,27 @@
   box.appendChild(lid); box.appendChild(face); box.appendChild(body);
   document.body.appendChild(box);
 
+  // Thu gọn panel chỉ ẩn giao diện nhập/thư viện; máy phát/dock vẫn hiện
+  // điều khiển phát và audio vẫn phát nền. Không ẩn hẳn hộp nhạc.
+  function closePanel() {
+    if (!box.classList.contains("open")) return;
+    box.classList.remove("open");
+    lid.setAttribute("aria-expanded", "false");
+  }
+  function syncExpanded() {
+    lid.setAttribute("aria-expanded", box.classList.contains("open") ? "true" : "false");
+  }
+  new MutationObserver(syncExpanded).observe(box, { attributes: true, attributeFilter: ["class"] });
+  closeBtn.addEventListener("click", function (e) { e.stopPropagation(); closePanel(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && box.classList.contains("open")) { e.preventDefault(); closePanel(); }
+  });
+  document.addEventListener("pointerdown", function (e) {
+    if (!box.classList.contains("open")) return;
+    if (box.contains(e.target)) return;
+    if (e.target && e.target.id === "music-show") return;
+    closePanel();
+  });
   lid.addEventListener("click", function () {
     var open = box.classList.toggle("open");
     lid.setAttribute("aria-expanded", open ? "true" : "false");
@@ -273,7 +304,21 @@
         var pl=playlists[Number(pick)-1]; if(!pl){setStatus("Số playlist không đúng.");return;}
         api("musicAddToPlaylist",{playlistId:pl.id,trackId:t.id}).then(function(r){applyState(r);setStatus(r.message);}).catch(function(e){setStatus(e.message);});
       });
+      var dl = null;
+      if (!t.file && t.sourceUrl && t.source !== "spotify") {
+        dl = el("button", "mb-icon", t.downloading ? "…" : "⬇"); dl.type = "button";
+        dl.title = lang==="en" ? "Download this track to library" : "Tải bài này về thư viện";
+        dl.disabled = !!t.downloading;
+        dl.addEventListener("click", function () {
+          dl.disabled = true;
+          api("musicDownloadTrack", { id: t.id }).then(function (r) {
+            applyState(r); setStatus(r.message, r.background ? 0 : null);
+            if (r.background) pollImport(false);
+          }).catch(function (e) { setStatus(e.message); dl.disabled = false; });
+        });
+      }
       item.appendChild(thumb); item.appendChild(grow); item.appendChild(play);
+      if (dl) item.appendChild(dl);
       item.appendChild(fav); item.appendChild(addPl); item.appendChild(del);
       list.appendChild(item);
     });

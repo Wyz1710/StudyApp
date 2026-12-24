@@ -77,6 +77,6 @@
     "dist:win:portable": "electron-builder --win portable --x64",
     "dist:win": "electron-builder --win dir portable --x64"
   },
-  "version": "1.5.2",
+  "version": "1.6.0",
   "productName": "StudyApp"
 }

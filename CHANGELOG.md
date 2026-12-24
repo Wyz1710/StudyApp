@@ -3,6 +3,46 @@
 Định dạng dựa trên [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 Dự án áp dụng [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.6.0] - 2026-12-24
+
+### Đã thêm
+
+- Trang chủ là phòng học 3D toàn màn hình (Three.js đóng gói cục bộ,
+  không tải từ CDN): kệ gỗ với sách của từng môn học thật, bàn học với
+  cuốn vở mở, hộp nhạc retro, cửa sổ mưa và đèn bàn. Camera xoay trong
+  giới hạn; nút Mưa, Đèn và Góc nhìn điều chỉnh cảnh.
+- Bấm sách trên kệ để đổi môn học; bấm cuốn vở, mặt bàn hoặc nút Mở vở để
+  mở ngăn kéo mô-đun (Tài liệu, Tóm tắt, Mindmap, Flashcard, Quiz,
+  Bài tập, Ghi chú, Hỏi đáp, Luyện thi). Tìm kiếm, Cài đặt AI và tạo môn
+  mới vẫn dùng được ngay trên trang chủ.
+- Bấm hộp nhạc 3D mở cửa sổ danh sách phát căn giữa màn hình; đóng bằng
+  nút Thu gọn, phím Esc hoặc bấm ra ngoài. Máy phát gọn luôn hiện ở góc
+  màn hình và nhạc không dừng khi đóng cửa sổ danh sách phát.
+
+### Đã thay đổi
+
+- Overlay trang chủ tối giản: môn đang chọn, nút Mở vở, ba nút điều khiển
+  cảnh và máy phát nhạc gọn; không còn panel bên trái.
+- Cảnh 3D dừng kết xuất khi vào màn hình học hoặc khi cửa sổ bị ẩn, giới
+  hạn độ phân giải điểm ảnh để tiết kiệm tài nguyên; nếu WebGL không khả
+  dụng, ứng dụng tự quay về trang chủ 2D.
+- File tĩnh được gửi kèm `Cache-Control: no-cache` để bản cập nhật không
+  bị giữ lại bởi bộ nhớ đệm của trình duyệt nhúng.
+
+## [1.5.3] - 2026-12-23
+
+### Đã thêm
+
+- Panel nhạc có thanh tiêu đề với nút Thu gọn rõ ràng ở góc trên, luôn
+  nhìn thấy khi cuộn; phím Esc hoặc bấm ra ngoài panel cũng thu gọn panel.
+  Thu gọn chỉ ẩn panel nhập/thư viện: máy phát/dock vẫn hiện điều khiển
+  phát và nhạc không dừng.
+- Trang chủ co giãn vừa đúng chiều cao cửa sổ (không cuộn) ở 1440×900 và
+  1920×1080; cửa sổ, kệ sách và bàn sát nhau hơn, bớt khoảng trống thưa.
+- Phát nhạc chỉ phát trực tuyến, không tự tải file: tùy chọn tải về thư
+  viện mặc định tắt và chỉ tải khi người dùng bật, hoặc bấm nút tải riêng
+  ở từng bài. Import playlist cũng không tự tải trừ khi đã chọn tải.
+
 ## [1.5.2] - 2026-12-23
 
 ### Đã thêm

@@ -723,7 +723,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
           ytdlpBundledVersion: YTDLP_VERSION, ffmpegBundledVersion: FFMPEG_VERSION,
           job: toolsJob },
         importJob,
-        note: "Dán link video đơn là phát stream ngay (proxy local), file tải nền về thư viện; playlist thật sẽ hỏi chọn số bài. Link Spotify được khớp sang YouTube để phát ngay, không cần đăng nhập Spotify. Chỉ nhập nội dung bạn có quyền sử dụng.",
+        note: "Dán link video đơn là phát stream ngay (proxy local), không tự tải file; chỉ tải về thư viện khi bật tùy chọn tải hoặc bấm nút tải ở từng bài; playlist thật sẽ hỏi chọn số bài. Link Spotify được khớp sang YouTube để phát ngay, không cần đăng nhập Spotify. Chỉ nhập nội dung bạn có quyền sử dụng.",
       };
     },
     async musicEnsureTools() {
@@ -745,7 +745,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
         .filter(i=>i&&typeof i.title==="string"&&i.title);
       if(!items.length) throw new Error("Chưa chọn bài nào để import playlist.");
       const title=String(args.title||"Playlist nhập").slice(0,120);
-      const wantBg=args.downloadBackground!==false;
+      const wantBg=args.downloadBackground===true;
       const isSpotifyItem=(i)=>i.source==="spotify"||/open\.spotify\.com/.test(i.url||i.spotifyUrl||"");
       const toMeta=(i)=>({title:i.title,artist:i.artist||"",duration:i.duration||null,
         thumbnail:i.thumbnail||"",spotifyUrl:i.spotifyUrl||i.url||""});
@@ -791,7 +791,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
         if (meta.kind==="playlist") playlist=addTrackToPlaylist(track,args.playlistId?"":meta.title,args.playlistId||null);
         else if (args.playlistId) playlist=addTrackToPlaylist(track,"",args.playlistId);
         saveLibrary();
-        const wantBg=args.downloadBackground!==false;
+        const wantBg=args.downloadBackground===true;
         if (wantBg && !track.file) { track.downloading=true; saveLibrary();
           enqueueBackground([{item:first,format:"mp3",playlistTitle:meta.kind==="playlist"&&!args.playlistId?meta.title:"",playlistId:args.playlistId||null}]); }
         if (meta.kind==="playlist" && meta.items.length>1) {
@@ -821,6 +821,19 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
             message: `Playlist thật có ${pv.total} bài — chọn số bài muốn nhập rồi bấm "Nhập bài đã chọn".` };
         }
         const items = pv.items.slice(0, limit || MAX_IMPORT_TRACKS);
+        if (args.downloadBackground !== true) {
+          // Import playlist mặc định chỉ tạo bài stream, không tải file.
+          let playlist = null; let first = null;
+          for (const item of items) {
+            const t = ensureStreamTrack(item, null);
+            if (!first) first = t;
+            playlist = addTrackToPlaylist(t, args.playlistId ? "" : pv.title, args.playlistId || null) || playlist;
+          }
+          saveLibrary();
+          return { started: true, background: false, kind: "playlist", title: pv.title,
+            total: items.length, ...stateView(), track: first ? trackView(first) : null, playlist,
+            message: `Đã import playlist "${pv.title}" (${items.length} bài): phát stream ngay, không tải file. Bật "Tải về thư viện" nếu muốn lưu file.` };
+        }
         const r = await startImport({ items, format: args.format, playlistId: args.playlistId || null,
           playlistTitle: !args.playlistId ? pv.title : "" });
         return { ...r, kind: "playlist", title: pv.title, total: items.length };
@@ -828,7 +841,7 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
       // Video đơn: đúng 1 bài, phát stream ngay, tải nền tùy chọn.
       const item = pv.items[0];
       const track = ensureStreamTrack(item, args.playlistId || null);
-      const wantBg = args.downloadBackground !== false && !track.file;
+      const wantBg = args.downloadBackground === true && !track.file;
       if (wantBg) {
         track.downloading = true; saveLibrary();
         enqueueBackground([{ item, format: args.format === "m4a" ? "m4a" : "mp3",
@@ -841,6 +854,22 @@ export function createMusic({ DATA_DIR, ROOT, nowIso }) {
           : wantBg
             ? `▶ Đang phát stream ngay: ${track.title} · tải nền về thư viện, không phải chờ.`
             : `▶ Đang phát stream: ${track.title} (không tải nền).` };
+    },
+    async musicDownloadTrack(args) {
+      const t = library.tracks.find((x) => x.id === args.id);
+      if (!t) throw new Error("Không tìm thấy bài.");
+      if (t.file) return { background: false, ...stateView(), track: trackView(t),
+        message: `"${t.title}" đã có file trong thư viện.` };
+      if (!t.sourceUrl || t.source === "spotify")
+        throw new Error("Bài này chưa có link nguồn để tải. Bấm phát để khớp nguồn trước.");
+      if (t.downloading) return { background: true, ...stateView(), track: trackView(t),
+        message: `Đang tải "${t.title}" về thư viện…` };
+      t.downloading = true; saveLibrary();
+      enqueueBackground([{ item: { title: t.title, artist: t.artist, duration: t.duration,
+        thumbnail: t.thumbnail, url: t.sourceUrl, id: t.sourceId, source: t.source },
+        format: args.format === "m4a" ? "m4a" : "mp3", playlistTitle: "", playlistId: null }]);
+      return { background: true, ...stateView(), track: trackView(t),
+        message: `Đang tải "${t.title}" về thư viện — vẫn nghe stream bình thường.` };
     },
     async musicRetryImport(args) {
       const failed = importJob.failedItems || [];

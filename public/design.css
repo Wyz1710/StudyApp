@@ -297,3 +297,61 @@ body.sa-home::-webkit-scrollbar-thumb:active,body.sa-home *::-webkit-scrollbar-t
 [role="dialog"] *::-webkit-scrollbar{width:8px;height:8px}
 #music-box .mb-panel::-webkit-scrollbar-thumb,
 [role="dialog"] *::-webkit-scrollbar-thumb{border-width:2px}
+
+/* ---------- Panel nhạc: thanh tiêu đề + nút đóng luôn nhìn thấy ---------- */
+#music-box .mb-panel-head{position:sticky;top:-12px;z-index:3;display:flex;align-items:center;
+  justify-content:space-between;gap:12px;margin:-12px -12px 10px;padding:10px 12px;
+  background:rgba(13,20,42,.98);border-bottom:1px solid rgba(255,217,160,.35);
+  border-radius:16px 16px 0 0}
+#music-box .mb-panel-title{font-weight:800;font-size:13.5px;color:#ffe9c4;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+#music-box .mb-close{flex:none;min-height:36px;padding:7px 14px;border-radius:999px;cursor:pointer;
+  border:1px solid rgba(255,217,160,.55);background:var(--ember);color:#fff;
+  font:800 13px var(--font-ui);line-height:1}
+#music-box .mb-close:hover{filter:brightness(1.1)}
+#music-box .mb-close:focus-visible{outline:3px solid #ffe9c4;outline-offset:2px}
+
+/* ---------- Trang chủ vừa 100dvh, không scroll, bớt khoảng thưa ----------
+   Chiều cao trang chủ = viewport trừ hàng trạng thái; hàng kệ (1fr) tự
+   giãn theo chiều cao còn lại nên 900 hay 1080 đều kín, không hở giữa
+   kệ và bàn. Sách/decor/vở/máy nhạc co giãn theo dvh/vw trong giới hạn. */
+@media (min-width:1101px){
+  body.sa-home{min-height:0}
+  body.sa-home .min-h-screen{min-height:0}
+  body.sa-home .cozy-home{
+    height:calc(100dvh - var(--statusbar-h)) !important;min-height:0 !important;
+    max-width:min(1720px,100%) !important;margin:0 auto !important;padding:12px 20px;
+    grid-template-columns:clamp(280px,22vw,380px) minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr) auto;
+    column-gap:16px;row-gap:10px}
+  body.sa-home .cozy-window,body.sa-home .cozy-shelf{
+    height:100%;min-height:0}
+  body.sa-home .shelf-frame{padding:22px 14px 0}
+  body.sa-home .shelf-row{flex:1 1 0;min-height:0}
+  body.sa-home .shelf-books .book{height:clamp(110px,15.5dvh,168px) !important}
+  body.sa-home .shelf-books .book:nth-child(2n){height:clamp(104px,14.8dvh,160px) !important}
+  body.sa-home .shelf-books .book:nth-child(3n){height:clamp(114px,16dvh,172px) !important}
+  body.sa-home .shelf-books .book:nth-child(4n){height:clamp(107px,15.1dvh,164px) !important}
+  body.sa-home .shelf-books .book.book-new{height:clamp(110px,15.5dvh,168px) !important}
+  body.sa-home .shelf-decor svg{height:clamp(78px,10dvh,108px) !important}
+  body.sa-home .shelf-decor svg[data-decor="cat"]{height:clamp(56px,7.2dvh,78px) !important}
+  body.sa-home .shelf-decor svg[data-decor="stack"]{height:clamp(62px,8dvh,86px) !important}
+  body.sa-home .shelf-decor svg[data-decor="crate"],
+  body.sa-home .shelf-decor svg[data-decor="clock"]{height:clamp(74px,9.5dvh,102px) !important}
+  body.sa-home .shelf-decor svg[data-decor="candle"]{height:clamp(68px,8.8dvh,94px) !important}
+  body.sa-home .home-desk{left:20px;right:20px;bottom:12px;
+    height:calc(clamp(188px,21.5dvh,230px) + 14px)}
+  body.sa-home .cozy-notebook{height:clamp(188px,21.5dvh,230px);
+    margin:4px clamp(338px,21vw,404px) 0 20px !important}
+  body.sa-home #music-box{width:clamp(302px,19vw,364px);
+    right:20px;bottom:12px !important}
+}
+
+/* Dock nhạc màn học: nút nằm trọn trong dock, không bóng cqw tràn mép */
+body:not(.sa-home) #music-box .mb-body{overflow:visible;align-items:center}
+body:not(.sa-home) #music-box .mb-controls{align-items:center;min-height:38px}
+body:not(.sa-home) #music-box .mb-transport{display:inline-flex;align-items:center;gap:6px}
+body:not(.sa-home) #music-box .mb-btn{box-shadow:0 1px 4px rgba(0,0,0,.22) !important;transform:none}
+body:not(.sa-home) #music-box .mb-btn:active{transform:translateY(1px)}
+body:not(.sa-home) #music-box .mb-btn.main{width:36px;height:36px;min-width:36px;
+  box-shadow:0 2px 6px rgba(180,84,40,.4) !important}

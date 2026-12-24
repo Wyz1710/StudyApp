@@ -1,0 +1,162 @@
+/* Trang chủ 3D (v1.6.0): scene toàn màn hình + overlay tối thiểu.
+   DOM 2D gốc ẩn đi nhưng vẫn là nguồn dữ liệu/nút bấm thật (fallback khi
+   WebGL lỗi: bỏ class sa-home3d là quay lại giao diện 2D nguyên vẹn). */
+body.sa-home3d{overflow:hidden}
+body.sa-home3d .cozy-home{visibility:hidden !important}
+/* Modal (thêm môn, xác nhận…) render trong .cozy-home: vẫn phải hiện trên scene */
+body.sa-home3d .cozy-home [role="dialog"]{visibility:visible !important;z-index:80 !important}
+body.sa-h3d-dialog #home3d{z-index:0}
+body.sa-home3d .cozy-home [role="dialog"] h1,
+body.sa-home3d .cozy-home [role="dialog"] h2{color:var(--ink) !important;text-shadow:none}
+body.sa-home3d .cozy-home [role="dialog"] label,
+body.sa-home3d .cozy-home [role="dialog"] .mono-label{color:#6b543a !important}
+#home3d{position:fixed;inset:0 0 var(--statusbar-h,44px) 0;z-index:40;overflow:hidden;
+  background:radial-gradient(120% 90% at 70% 20%,#2b2f5c 0%,#1e2148 55%,#141735 100%);
+  font-family:var(--font-ui)}
+#home3d canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+#home3d::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;
+  background:radial-gradient(115% 100% at 50% 42%,transparent 62%,rgba(9,10,28,.42) 100%),
+  linear-gradient(180deg,rgba(255,190,120,.05),transparent 30%,transparent 78%,rgba(9,10,28,.28))}
+#home3d .h3d-ui{z-index:3}
+#home3d canvas:active{cursor:grabbing}
+#home3d .h3d-ui{position:absolute;inset:0;pointer-events:none;background:transparent !important}
+#home3d .h3d-ui button{pointer-events:auto}
+.h3d-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(255,232,190,.38);
+  background:rgba(18,20,46,.68);color:#fff3d9;border-radius:999px;padding:7px 13px;
+  font:700 12.5px var(--font-ui);cursor:pointer;backdrop-filter:blur(8px);
+  box-shadow:0 10px 26px rgba(0,0,0,.35);transition:background .15s,transform .15s}
+.h3d-chip:hover{background:rgba(46,54,92,.85);transform:translateY(-1px)}
+.h3d-chip[aria-pressed="false"]{opacity:.62}
+.h3d-top-left{position:absolute;top:16px;left:18px;display:flex;flex-direction:column;gap:10px;max-width:min(460px,72vw)}
+.h3d-greet{color:#fff3d9;text-shadow:0 2px 14px rgba(0,0,0,.65);pointer-events:none}
+.h3d-greet .hi{font-family:var(--font-hand);font-size:29px;font-weight:700;line-height:1}
+.h3d-greet .hi b{color:#ffb35c}
+.h3d-greet .when{font-size:12.5px;color:#d9c9a8;margin-top:2px}
+.h3d-subject{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.h3d-subject-name{pointer-events:none;max-width:min(340px,58vw);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;border:1px solid rgba(255,232,190,.38);background:rgba(18,20,46,.68);
+  color:#fff3d9;border-radius:999px;padding:7px 14px;font:700 13.5px var(--font-ui);
+  backdrop-filter:blur(8px);box-shadow:0 10px 26px rgba(0,0,0,.35)}
+.h3d-subject-name small{display:block;font-weight:500;font-size:11.5px;color:#d9c9a8;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h3d-open{background:#e06a35;border-color:#ffb35c;color:#fff;font-weight:800}
+.h3d-chip-sm{padding:6px 11px;font-size:12px;opacity:.92}
+.h3d-open:hover{background:#c65a2e}
+.h3d-top-right{position:absolute;top:16px;right:18px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.h3d-bottom-left{position:absolute;left:18px;bottom:16px;display:flex;gap:8px;flex-wrap:wrap}
+.h3d-tooltip{position:absolute;pointer-events:none;z-index:5;padding:6px 11px;border-radius:9px;
+  background:rgba(13,17,34,.92);color:#ffe9c4;font:600 12.5px var(--font-ui);
+  border:1px solid rgba(255,232,190,.35);transform:translate(-50%,-140%);white-space:nowrap;
+  opacity:0;transition:opacity .12s;max-width:70vw;overflow:hidden;text-overflow:ellipsis}
+.h3d-tooltip.show{opacity:1}
+.h3d-hint{position:absolute;left:18px;bottom:58px;pointer-events:none;
+  color:rgba(243,234,216,.88);font-size:11.5px;background:rgba(18,20,46,.55);
+  padding:6px 11px;border-radius:999px;backdrop-filter:blur(6px);white-space:nowrap}
+@media (max-width:900px){.h3d-hint{display:none}.h3d-greet .hi{font-size:27px}}
+
+/* Drawer vở/module trượt từ trái */
+.h3d-drawer{position:absolute;top:0;left:0;bottom:0;width:min(340px,88vw) !important;z-index:6;
+  background:linear-gradient(180deg,#fdf8ec,#f6ecd6) !important;color:var(--ink);
+  border-right:1px solid var(--line);box-shadow:28px 0 60px rgba(0,0,0,.45);
+  padding:22px 20px;overflow-y:auto;transform:translateX(-105%);
+  transition:transform .28s cubic-bezier(.22,.9,.3,1);pointer-events:auto}
+.h3d-drawer.open{transform:none}
+.h3d-drawer h2{margin:2px 34px 4px 0;font-size:21px;line-height:1.2}
+.h3d-drawer .h3d-stats{color:var(--dim);font-size:13px;margin:0 0 4px}
+.h3d-drawer .h3d-today{margin:14px 0;padding:12px 14px;background:#fff;border:1px solid var(--line);
+  border-radius:12px;font-size:13.5px;line-height:1.7}
+.h3d-drawer .h3d-today b{display:block;font-family:var(--font-hand);font-size:21px;line-height:1}
+.h3d-drawer .h3d-modules{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}
+.h3d-drawer .h3d-modules button{display:flex;align-items:center;justify-content:center;gap:6px;
+  min-height:44px;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:11px;
+  font:600 13.5px var(--font-ui);cursor:pointer;padding:8px 6px}
+.h3d-drawer .h3d-modules button:hover{background:var(--ember);border-color:var(--ember);color:#fff}
+.h3d-drawer .h3d-modules button.primary{grid-column:1/-1;background:var(--ember);
+  border-color:var(--ember);color:#fff;font-weight:800;min-height:48px}
+.h3d-drawer .h3d-modules button.primary:hover{filter:brightness(1.08)}
+.h3d-drawer-close{position:absolute;top:14px;right:14px;width:36px;height:36px;border-radius:50%;
+  border:1px solid var(--line);background:#fff;color:var(--ink);font-size:15px;cursor:pointer}
+.h3d-drawer-close:hover{background:var(--ember);color:#fff;border-color:var(--ember)}
+.h3d-scrim{position:absolute;inset:0;z-index:5;background:rgba(10,13,26,.45);
+  opacity:0;pointer-events:none;transition:opacity .25s}
+.h3d-scrim.show{opacity:1;pointer-events:auto}
+
+/* Tìm kiếm overlay gọn */
+.h3d-search{position:absolute;left:18px;bottom:100px;width:min(380px,92vw);z-index:7;
+  background:rgba(18,22,42,.94);border:1px solid rgba(255,232,190,.4);border-radius:16px;
+  padding:12px;box-shadow:0 24px 55px rgba(0,0,0,.55);display:none;pointer-events:auto}
+.h3d-search.open{display:block}
+.h3d-search input{width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--line);
+  border-radius:10px;padding:10px 12px;font:500 14px var(--font-ui);color:var(--ink)}
+.h3d-search-results{margin-top:8px;max-height:46vh;overflow-y:auto}
+.h3d-search-results button{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;
+  background:none;border:0;color:#fff8ea;padding:9px 10px;border-radius:10px;cursor:pointer;
+  font:500 13.5px var(--font-ui)}
+.h3d-search-results button:hover{background:rgba(255,232,190,.14)}
+.h3d-search-results p{margin:8px 10px;color:#d9c9a8;font-size:13px}
+
+/* Máy phát nhạc gọn ở trang chủ 3D (dock), panel là popup căn giữa */
+body.sa-home3d #music-box{position:fixed !important;z-index:60;width:auto !important;
+  max-width:min(430px,calc(100vw - 20px));right:18px;bottom:calc(var(--statusbar-h,44px) + 14px) !important;
+  /* không filter/transform: hai thuộc tính này biến #music-box thành khung
+     neo cho panel fixed, popup sẽ lệch khỏi tâm màn hình */
+  filter:none !important;transform:none !important;container-type:normal}
+body.sa-home3d #music-box:hover{transform:none !important}
+body.sa-home3d .mb-body{box-shadow:0 16px 30px rgba(0,0,0,.5)}
+/* music-box gốc nằm trong .cozy-home (visibility:hidden ở 3D): ép hiện player */
+body.sa-home3d #music-box,body.sa-home3d #music-box .mb-body,
+body.sa-home3d #music-box .mb-stage,body.sa-home3d #music-box .mb-controls,
+body.sa-home3d #music-box .mb-transport,body.sa-home3d #music-box .mb-btn,
+body.sa-home3d #music-box .mb-now,body.sa-home3d #music-box .mb-vinyl{visibility:visible !important}
+body.sa-home3d #music-box::before,body.sa-home3d #music-box::after{display:none !important}
+body.sa-home3d .mb-face{display:none !important}
+body.sa-home3d .mb-lid{display:none !important}
+body.sa-home3d .mb-body{display:block !important;padding:12px 14px;overflow:visible;
+  width:min(318px,calc(100vw - 36px));box-sizing:border-box;
+  border-radius:14px;background:linear-gradient(180deg,#f2e4c8,#d6bd8d);border:1px solid rgba(122,82,48,.45);
+  /* không backdrop-filter: nó neo panel fixed vào .mb-body, popup lệch tâm */
+  backdrop-filter:none !important;margin:0}
+body.sa-home3d .mb-stage{display:flex !important;width:100%;min-height:0;gap:8px;align-items:center;min-width:0}
+body.sa-home3d .mb-stage::before,body.sa-home3d .mb-stage::after{display:none !important}
+body.sa-home3d .mb-vinyl{display:block;width:34px;height:34px;flex:none}
+body.sa-home3d .mb-now{position:static;text-align:left;min-width:0;flex:1 1 auto;max-width:none}
+body.sa-home3d .mb-btn{flex:none;font-size:13px !important;line-height:1;padding:0}
+body.sa-home3d .mb-btn.main{font-size:15px !important}
+body.sa-home3d .mb-title{color:#43331f;font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.sa-home3d .mb-artist{color:#7a6248;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.sa-home3d .mb-controls{display:flex !important;align-items:center;justify-content:center;gap:8px;
+  margin:10px 0 0;position:static;width:100%;min-height:44px;padding:0;box-sizing:border-box}
+body.sa-home3d .mb-btn{width:36px;height:36px;min-width:36px;border-radius:50%;border:1px solid rgba(122,82,48,.4);
+  background:rgba(255,248,234,.65);color:#43331f;font-size:13px;cursor:pointer;
+  /* chặn box-shadow cqw của mặt boombox 2D (home.css): ở 3D không có
+     container nên 1.1cqw phình theo viewport thành vòng tròn trùng dưới nút */
+  box-shadow:0 2px 6px rgba(122,82,48,.25) !important;transform:none}
+body.sa-home3d .mb-btn:active{transform:translateY(1px);
+  box-shadow:0 1px 3px rgba(122,82,48,.25) !important}
+body.sa-home3d .mb-btn.main{background:#e06a35 !important;color:#fff !important;border-color:#ffb35c;
+  width:42px;height:42px;min-width:42px;
+  box-shadow:0 3px 8px rgba(180,84,40,.4) !important}
+body.sa-home3d .mb-btn.extra{display:none !important}
+body.sa-home3d .mb-btn.extra.mb-playlist{display:block !important}
+body.sa-home3d .mb-transport{display:flex;gap:8px;align-items:center;justify-content:center;
+  min-height:44px;position:static !important;transform:none !important;left:auto !important;right:auto !important;top:auto !important;bottom:auto !important}
+body.sa-home3d .mb-hide{display:none !important}
+/* Popup playlist căn giữa màn hình */
+#home3d-backdrop{position:fixed;inset:0;z-index:65;background:rgba(9,12,24,.58);
+  backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:opacity .2s}
+#home3d-backdrop.show{opacity:1;pointer-events:auto}
+body.sa-home3d #music-box.open{z-index:70}
+body.sa-home3d #music-box .mb-panel{position:fixed !important;left:50% !important;right:auto !important;
+  top:50% !important;bottom:auto !important;transform:translate(-50%,-50%);
+  width:min(460px,94vw) !important;max-height:min(84dvh,720px) !important;overflow-y:auto;
+  z-index:70;border-radius:18px;box-shadow:0 30px 80px rgba(0,0,0,.65)}
+@media (prefers-reduced-motion:reduce){
+  .h3d-drawer,.h3d-scrim,#home3d-backdrop{transition:none}
+}
+.h3d-shelf-pager{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);
+  display:flex;align-items:center;gap:8px;z-index:4}
+.h3d-shelf-pager button{pointer-events:auto;min-width:38px;justify-content:center;font-size:17px;line-height:1}
+.h3d-shelf-pager button:disabled{opacity:.38;cursor:default;transform:none}
+.h3d-shelf-label{pointer-events:none;border:1px solid rgba(255,232,190,.38);
+  background:rgba(18,20,46,.68);color:#fff3d9;border-radius:999px;padding:7px 13px;
+  font:700 12.5px var(--font-ui);backdrop-filter:blur(8px);box-shadow:0 10px 26px rgba(0,0,0,.35)}

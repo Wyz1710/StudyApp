@@ -22,6 +22,11 @@ StudyApp hỗ trợ sinh viên tổ chức tài liệu theo môn học và tuầ
 tạo nội dung ôn luyện trực tiếp trong ứng dụng. Nội dung được tạo từ tài liệu
 đã tải lên và kèm trích dẫn nguồn theo tệp hoặc trang khi có thể.
 
+Trang chủ là phòng học 3D toàn màn hình: mỗi môn học là một cuốn sách
+trên kệ gỗ, bấm sách để đổi môn, bấm cuốn vở trên bàn để mở các mô-đun
+học, và bấm hộp nhạc retro để mở danh sách phát căn giữa màn hình.
+Các màn hình học giữ giao diện panel giấy yên tĩnh, tập trung vào nội dung.
+
 Quy trình sử dụng:
 
 1. Tạo môn học.
