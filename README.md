@@ -31,6 +31,7 @@ Quy trình sử dụng:
 
 1. Tạo môn học.
 2. Tải tài liệu theo tuần hoặc chương (PDF, DOCX, PPT/PPTX, ảnh, text và mã nguồn).
+   Tài liệu PPT/PPTX xem được từng slide (nội dung và ảnh) ngay trong ứng dụng, kèm panel chat hỏi về chính tài liệu/trang/slide đang xem.
 3. Chọn phạm vi và tạo nội dung trong từng mô-đun.
 4. Ôn tập, luyện bài và kiểm tra tiến độ.
 
@@ -44,7 +45,7 @@ Quy trình sử dụng:
 | Trắc nghiệm | Chấm điểm tức thời, giải thích và trích dẫn nguồn |
 | Bài tập | Bài tập lập trình, gợi ý, lời giải và trình biên dịch cho Python, JavaScript, C/C++, Java, SQL |
 | Ghi chú | Soạn Markdown; tạo ghi chú hoặc thẻ ghi nhớ từ đoạn văn bản được chọn |
-| Hỏi đáp | Trả lời dựa trên tài liệu đã tải lên, kèm nguồn tham chiếu |
+| Hỏi đáp | Chat nhiều lượt theo tài liệu đã tải lên; chọn phạm vi toàn môn, tuần/chương hoặc một tệp; trích nguồn theo trang/slide và mở đúng vị trí nguồn |
 | Luyện thi | Đề thi có giới hạn thời gian, chấm điểm tự động, phân tích nội dung cần ôn và bản tóm tắt một trang |
 | Feynman | Đánh giá phần trình bày của người dùng và xác định nội dung chưa rõ |
 | Tổng quan học tập | Đề xuất nội dung ôn tập dựa trên thẻ đến hạn và bài tập chưa hoàn thành |

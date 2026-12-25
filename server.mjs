@@ -33,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.1";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.3";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -49,7 +49,7 @@ const RELEASES_PAGE = "https://github.com/Wyz1710/StudyApp/releases";
 /* ---------------- lưu trữ local ---------------- */
 
 const TABLES = ["courses", "weeks", "materials", "generated", "flashcards", "attempts",
-  "submissions", "notes", "qa", "highlights", "uploadChunks", "genCache"];
+  "submissions", "notes", "qa", "chatThreads", "chatMessages", "highlights", "uploadChunks", "genCache"];
 const DB_PATH = join(DATA_DIR, "db.json");
 const SETTINGS_PATH = join(DATA_DIR, "settings.json");
 
@@ -952,6 +952,14 @@ const providerLabelOf = (provider, modelUsed = "") =>
   `${providerLabelText(provider)} · ${modelUsed || providerModelOf(provider)}`;
 
 async function aiComplete(prompt, jsonSchema, images = [], aiOpts = {}) {
+  aiInFlight++;
+  try { return await aiCompleteInner(prompt, jsonSchema, images, aiOpts); }
+  finally {
+    aiInFlight--;
+    if (aiInFlight <= 0) { aiInFlight = 0; setAiProgress({ active: false, phase: "", doneChunks: 0, totalChunks: 0 }); }
+  }
+}
+async function aiCompleteInner(prompt, jsonSchema, images = [], aiOpts = {}) {
   const primary = settings.provider;
   if (!providerConfigured(primary)) {
     throw new Error(`Đang chọn ${providerLabelText(primary)} nhưng chưa cấu hình đủ (key/model). Vào Cài đặt AI nhập key, hoặc chọn provider khác.`);
@@ -1003,7 +1011,7 @@ function xmlText(xml, paraTag) {
 /* ---- PPT cũ (PowerPoint 97-2003): OLE/CFB + record MS-PPT, tự parse ----
    Không thêm dependency. Mọi vòng lặp/chuỗi sector đều có giới hạn và
    kiểm tra biên để file hỏng/độc không làm treo hay crash server. */
-function extractPptPages(bytes) {
+function extractPptSlides(bytes, withImages = true) {
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const u16 = (o) => dv.getUint16(o, true);
@@ -1101,10 +1109,13 @@ function extractPptPages(bytes) {
     throw new Error("File .ppt không chứa stream PowerPoint Document (file hỏng hoặc không phải bản trình chiếu).");
   }
   const currentUser = readStream(findStream("Current User"));
+  let pictures = null;
+  if (withImages) { try { pictures = readStream(findStream("Pictures")); } catch { pictures = null; } }
 
   /* Record MS-PPT: header 8 byte (ver/instance, type, length). */
   const RT = { document: 1000, slide: 1006, notes: 1008, slidePersist: 1011, mainMaster: 1016,
-    textChars: 4000, textBytes: 4008, slideListWithText: 4080, userEdit: 4085, persistDir: 6002 };
+    textChars: 4000, textBytes: 4008, slideListWithText: 4080, userEdit: 4085, persistDir: 6002,
+    fbse: 0xf007, fopt: 0xf00b, fopt2: 0xf121 };
   const sdv = new DataView(docStream.buffer, docStream.byteOffset, docStream.byteLength);
   let recordCount = 0;
   const cleanAtom = (t) => cleanText(t.replace(/\0/g, "").replace(/[\r\v\f]/g, "\n")
@@ -1145,11 +1156,71 @@ function extractPptPages(bytes) {
     });
     return cleanText(parts.join("\n"));
   };
+  // Ảnh trong slide: shape picture tham chiếu blip qua property 0x104 (pib,
+  // đánh số 1-based theo thứ tự FBSE trong BStore); dữ liệu ảnh nằm ở
+  // stream Pictures tại foDelay, hoặc nhúng ngay trong FBSE.
+  const collectBlipIds = (start, end) => {
+    if (!withImages) return [];
+    const ids = [];
+    walk(start, end, 0, (rec) => {
+      if ((rec.type === RT.fopt || rec.type === RT.fopt2) && rec.instance > 0 && rec.instance <= 4096) {
+        for (let i = 0; i < rec.instance; i++) {
+          const o = rec.payload + i * 6;
+          if (o + 6 > rec.end) break;
+          const propId = sdv.getUint16(o, true);
+          if ((propId & 0x3fff) === 0x104 && (propId & 0x4000)) {
+            const id = sdv.getUint32(o + 2, true);
+            if (id >= 1 && id <= 10000 && !ids.includes(id)) ids.push(id);
+          }
+        }
+        return "skip";
+      }
+      return undefined;
+    });
+    return ids.slice(0, 24);
+  };
+  const decodeBlips = () => {
+    if (!withImages) return [];
+    const entries = [];
+    walk(0, docStream.length, 0, (rec) => {
+      if (rec.type === RT.fbse && rec.len >= 36 && entries.length < 2000) {
+        entries.push({
+          size: sdv.getUint32(rec.payload + 20, true),
+          foDelay: sdv.getUint32(rec.payload + 28, true),
+          nameLen: docStream[rec.payload + 33] ?? 0,
+          payload: rec.payload, end: rec.end,
+        });
+        return "skip";
+      }
+      return undefined;
+    });
+    return entries.map((e) => {
+      // Ưu tiên stream Pictures tại foDelay (record OfficeArtBlip).
+      if (pictures && e.foDelay + 8 <= pictures.length) {
+        const pdv = new DataView(pictures.buffer, pictures.byteOffset, pictures.byteLength);
+        const type = pdv.getUint16(e.foDelay + 2, true);
+        const len = pdv.getUint32(e.foDelay + 4, true);
+        if (type >= 0xf018 && type <= 0xf02a && len > 17 && e.foDelay + 8 + len <= pictures.length) {
+          return pictures.subarray(e.foDelay + 8, e.foDelay + 8 + len);
+        }
+      }
+      // Blip nhúng trong FBSE: sau header 36 byte + tên (UTF-16) là record blip.
+      const embedded = e.payload + 36 + e.nameLen * 2;
+      if (embedded + 8 <= e.end) {
+        const type = sdv.getUint16(embedded + 2, true);
+        const len = sdv.getUint32(embedded + 4, true);
+        if (type >= 0xf018 && type <= 0xf02a && len > 17 && embedded + 8 + len <= e.end) {
+          return docStream.subarray(embedded + 8, embedded + 8 + len);
+        }
+      }
+      return null;
+    });
+  };
   // Slide theo thứ tự xuất hiện trong stream + danh sách outline (SlideListWithText)
   const fileSlides = [], outline = [];
   walk(0, docStream.length, 0, (rec) => {
     if (rec.type === RT.slide && rec.ver === 0x0f) {
-      if (fileSlides.length < 2000) fileSlides.push({ offset: rec.offset, text: collectText(rec.payload, rec.end) });
+      if (fileSlides.length < 2000) fileSlides.push({ offset: rec.offset, text: collectText(rec.payload, rec.end), blipIds: collectBlipIds(rec.payload, rec.end) });
       return "skip";
     }
     if (rec.type === RT.slideListWithText && rec.ver === 0x0f && (rec.instance === 0 || !outline.length)) {
@@ -1198,18 +1269,176 @@ function extractPptPages(bytes) {
         }
         editOffset = prevEdit;
       }
-      const byOffset = new Map(fileSlides.map((s) => [s.offset, s.text]));
+      const byOffset = new Map(fileSlides.map((s) => [s.offset, s]));
       const ordered = outline.map((g) => byOffset.get(persistOffsets.get(g.persistId)));
       if (ordered.filter((t) => t !== undefined).length >= Math.ceil(outline.length / 2)) {
-        return ordered.map((t, i) => t ?? outline[i].text);
+        return finishSlides(ordered.map((sl, i) => sl ?? { text: outline[i].text, blipIds: [] }));
       }
     } catch { /* thứ tự file vẫn dùng được */ }
   }
-  if (fileSlides.length) return fileSlides.map((s) => s.text);
-  if (outline.length) return outline.map((g) => g.text);
+  if (fileSlides.length) return finishSlides(fileSlides);
+  if (outline.length) return finishSlides(outline.map((g) => ({ text: g.text, blipIds: [] })));
   const all = collectText(0, docStream.length);
-  return all ? [all] : [];
+  return all ? [{ text: all, images: [] }] : [];
+  function finishSlides(slides) {
+    const blips = withImages && slides.some((sl) => sl.blipIds?.length) ? decodeBlips() : [];
+    return slides.map((sl) => ({
+      text: sl.text,
+      images: (sl.blipIds ?? []).map((id) => blips[id - 1]).filter(Boolean),
+    }));
+  }
 }
+
+const extractPptPages = (bytes) => extractPptSlides(bytes, false).map((s) => s.text);
+
+/* ---- Xem slide PPT/PPTX trong tab File gốc ----
+   Trích lại từ file gốc đã lưu (file cũ upload trước bản này vẫn xem được),
+   cache theo material để mở lại không phải parse lại. Ảnh trả base64 có
+   giới hạn số lượng/kích thước; không lộ đường dẫn file trên máy. */
+const SLIDE_PREVIEW_LIMITS = { slides: 500, textChars: 20000, imagesPerSlide: 4,
+  imageBytes: 1536 * 1024, totalImageBytes: 6 * 1024 * 1024 };
+
+function sniffImageMime(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  const b = bytes;
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return "image/gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
+    && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  if (b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+  return null;
+}
+// Dữ liệu blip PPT có header uid/tag trước dữ liệu ảnh thật: tìm chữ ký ảnh
+// trong 64 byte đầu rồi cắt từ đó. PPTX media đã là file ảnh nguyên vẹn.
+function imageBytesFromBlip(raw) {
+  if (!raw) return null;
+  if (sniffImageMime(raw)) return raw;
+  const head = Math.min(raw.length - 12, 64);
+  for (let i = 1; i <= head; i++) {
+    if (sniffImageMime(raw.subarray(i))) return raw.subarray(i);
+  }
+  return null;
+}
+
+function parseRels(xml) {
+  const map = new Map();
+  for (const tag of xml.match(/<Relationship\b[^>]*>/g) ?? []) {
+    const id = tag.match(/\bId="([^"]+)"/)?.[1];
+    const target = tag.match(/\bTarget="([^"]+)"/)?.[1];
+    if (id && target) map.set(id, target.replace(/&amp;/g, "&"));
+  }
+  return map;
+}
+function resolveZipTarget(baseDir, target) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return null; // link ngoài: bỏ qua
+  const parts = (target.startsWith("/") ? target.slice(1) : `${baseDir}/${target}`).split("/");
+  const out = [];
+  for (const part of parts) {
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  }
+  return out.join("/");
+}
+
+function extractPptxSlides(bytes) {
+  const zip = unzipSync(bytes, { filter: (f) => f.originalSize <= 20 * 1024 * 1024 && (
+    /^ppt\/slides\/slide\d+\.xml$/.test(f.name)
+    || /^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/.test(f.name)
+    || f.name === "ppt/presentation.xml" || f.name === "ppt/_rels/presentation.xml.rels"
+    || (/^ppt\/media\/[^/]+\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name)
+      && f.originalSize <= SLIDE_PREVIEW_LIMITS.imageBytes)
+  ) });
+  const slideNames = Object.keys(zip).filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k));
+  if (!slideNames.length) throw new Error("Không tìm thấy slide nào trong file PPTX");
+  // Thứ tự trình chiếu thật từ presentation.xml, không phải số tên file.
+  let ordered = [];
+  if (zip["ppt/presentation.xml"] && zip["ppt/_rels/presentation.xml.rels"]) {
+    const rels = parseRels(strFromU8(zip["ppt/_rels/presentation.xml.rels"]));
+    const pres = strFromU8(zip["ppt/presentation.xml"]);
+    ordered = [...pres.matchAll(/<p:sldId\b[^>]*\br:id="([^"]+)"/g)]
+      .map((m) => resolveZipTarget("ppt", rels.get(m[1]) ?? ""))
+      .filter((name) => name && zip[name]);
+  }
+  if (ordered.length !== slideNames.length) {
+    ordered = slideNames.sort((a, b) =>
+      Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
+  }
+  return ordered.map((name) => {
+    const xml = strFromU8(zip[name]);
+    const text = xmlText(xml, /<a:p[ >]/g);
+    const relName = name.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels";
+    const rels = zip[relName] ? parseRels(strFromU8(zip[relName])) : new Map();
+    const images = [];
+    const seen = new Set();
+    for (const m of xml.matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)) {
+      const target = resolveZipTarget("ppt/slides", rels.get(m[1]) ?? "");
+      if (target && zip[target] && !seen.has(target)) { seen.add(target); images.push(zip[target]); }
+    }
+    return { text, images };
+  });
+}
+
+const slidePreviewCache = new Map(); // key -> { result, bytesEstimate }
+function buildSlidePreview(m) {
+  const cacheKey = `${m.id}:${m.blobKey ?? ""}:${m.size ?? 0}`;
+  const hit = slidePreviewCache.get(cacheKey);
+  if (hit) { slidePreviewCache.delete(cacheKey); slidePreviewCache.set(cacheKey, hit); return hit.result; }
+  const pages = parseJson(m.pagesJson, []);
+  let rawSlides = null, warning = "";
+  if (m.blobKey && !/[\\/]/.test(m.blobKey)) {
+    const filePath = join(FILES_DIR, m.blobKey);
+    if (existsSync(filePath)) {
+      const size = statSync(filePath).size;
+      if (size > 32 * 1024 * 1024) throw new Error("File gốc quá lớn để xem trước slide. Hãy tải file gốc về mở bằng PowerPoint.");
+      const bytes = new Uint8Array(readFileSync(filePath));
+      try {
+        rawSlides = m.kind === "pptx" ? extractPptxSlides(bytes) : extractPptSlides(bytes, true);
+      } catch (e) {
+        if (!pages.length) {
+          throw new Error(`Không xem được slide: ${String(e?.message ?? e).replace(/\.+$/, "")}. Hãy tải file gốc về kiểm tra, hoặc upload lại file.`);
+        }
+        warning = "Không đọc lại được ảnh/định dạng từ file gốc nên chỉ hiển thị text đã trích xuất.";
+      }
+    }
+  }
+  if (!rawSlides) {
+    if (!pages.length) {
+      throw new Error(m.extractError
+        ? `Không xem được slide: ${m.extractError}`
+        : "Không còn file gốc và chưa có text trích xuất để xem slide. Hãy upload lại file.");
+    }
+    rawSlides = pages.map((text) => ({ text, images: [] }));
+    if (!warning) warning = "Chỉ hiển thị text đã trích xuất (không còn file gốc để lấy ảnh slide).";
+  }
+  const L = SLIDE_PREVIEW_LIMITS;
+  let totalImageBytes = 0, omittedImages = 0;
+  const slides = rawSlides.slice(0, L.slides).map((sl) => {
+    const images = [];
+    for (const raw of sl.images ?? []) {
+      const data = imageBytesFromBlip(raw);
+      const mime = data ? sniffImageMime(data) : null;
+      if (!mime || data.length > L.imageBytes || images.length >= L.imagesPerSlide
+        || totalImageBytes + data.length > L.totalImageBytes) { omittedImages++; continue; }
+      totalImageBytes += data.length;
+      images.push({ mime, dataBase64: Buffer.from(data).toString("base64") });
+    }
+    return { text: String(sl.text ?? "").slice(0, L.textChars), images };
+  });
+  const result = { kind: m.kind, name: m.name, slides, totalSlides: rawSlides.length,
+    truncatedSlides: rawSlides.length > slides.length, omittedImages, warning };
+  const bytesEstimate = totalImageBytes * 1.4 + slides.reduce((n, sl) => n + sl.text.length * 2, 0);
+  slidePreviewCache.set(cacheKey, { result, bytesEstimate });
+  let cacheBytes = [...slidePreviewCache.values()].reduce((n, e) => n + e.bytesEstimate, 0);
+  while (slidePreviewCache.size > 4 || cacheBytes > 24 * 1024 * 1024) {
+    const oldest = slidePreviewCache.keys().next().value;
+    if (oldest === cacheKey && slidePreviewCache.size === 1) break;
+    cacheBytes -= slidePreviewCache.get(oldest).bytesEstimate;
+    slidePreviewCache.delete(oldest);
+  }
+  return result;
+}
+
 
 async function extractFile(name, mime, bytes) {
   const ext = (name.split(".").pop() ?? "").toLowerCase();
@@ -1986,6 +2215,7 @@ function runLocalJs(code) {
 async function runCodeOnce(language, code, stdin) {
   try {
     const r = await runWandbox(language, code, stdin);
+    if (r.status === "timeout" && !stdin && language === "javascript") return runLocalJs(code);
     if (r.status === "timeout" && !stdin && CODAPI[language]) {
       try { return await runCodapi(language, code); } catch { return r; }
     }
@@ -2007,27 +2237,153 @@ const STOP = new Set("the a an and or of to in is are for with on as by at from 
 const tokens = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d")
   .split(/[^a-z0-9+#.]+/).filter((t) => t.length > 2 && !STOP.has(t));
 
-function retrieve(mats, question, topN = 6) {
-  const q = new Set(tokens(question));
+function retrieve(mats, question, topN = 8, historyText = "") {
+  // BM25 đơn giản trên chunk theo trang/slide -> đoạn/cửa sổ text.
+  // Câu hỏi hiện tại trọng số cao; ngữ cảnh lượt trước chỉ hỗ trợ nối ý
+  // (ví dụ "thế còn trường hợp kia thì sao?") với trọng số thấp hơn.
+  const qTokens = tokens(question);
+  const hTokens = tokens(String(historyText).slice(-1200));
+  const weights = new Map();
+  for (const t of qTokens) weights.set(t, (weights.get(t) ?? 0) + 2);
+  for (const t of hTokens) if (!weights.has(t)) weights.set(t, 0.35);
+  if (!weights.size) return [];
   const chunks = [];
   for (const m of mats) {
     const pages = parseJson(m.pagesJson, []);
-    const units = pages.length > 1
-      ? pages.map((p, i) => ({ label: `${m.name} · trang ${i + 1}`, text: p }))
-      : [{ label: m.name, text: m.text }];
+    const isSlide = m.kind === "ppt" || m.kind === "pptx";
+    const units = pages.length
+      ? pages.map((p, i) => ({
+          page: i + 1,
+          label: pages.length > 1 || isSlide
+            ? `${m.name} · ${isSlide ? "slide" : "trang"} ${i + 1}` : m.name,
+          text: String(p ?? ""),
+        }))
+      : [{ page: 1, label: m.name, text: String(m.text ?? "") }];
     for (const u of units) {
-      for (const para of u.text.split(/\n{2,}/)) {
-        const t = para.trim();
-        if (t.length < 40) continue;
-        const ct = tokens(t);
-        let score = 0;
-        for (const tok of ct) if (q.has(tok)) score += 1;
-        score /= Math.sqrt(ct.length + 1);
-        if (score > 0) chunks.push({ source: u.label, text: t.slice(0, 1600), score });
+      const paras = u.text.split(/\n{1,}/).map((x) => x.trim()).filter(Boolean);
+      const pieces = [];
+      let buf = "";
+      for (const para of paras) {
+        if (para.length > 1400) {
+          if (buf) { pieces.push(buf); buf = ""; }
+          for (let i = 0; i < para.length; i += 1100) pieces.push(para.slice(i, i + 1400));
+        } else if ((buf + "\n" + para).length > 1400 && buf) {
+          pieces.push(buf); buf = para;
+        } else buf = buf ? `${buf}\n${para}` : para;
+      }
+      if (buf) pieces.push(buf);
+      for (const piece of pieces) {
+        const t = piece.trim();
+        if (t.length < 25) continue;
+        chunks.push({ materialId: m.id, materialName: m.name, kind: m.kind,
+          page: u.page, source: u.label, text: t.slice(0, 1600), _tokens: tokens(t) });
       }
     }
   }
-  return chunks.sort((a, b) => b.score - a.score).slice(0, topN);
+  if (!chunks.length) return [];
+  const df = new Map();
+  for (const c of chunks) for (const t of new Set(c._tokens)) df.set(t, (df.get(t) ?? 0) + 1);
+  const avgLen = chunks.reduce((n, c) => n + c._tokens.length, 0) / chunks.length || 1;
+  const N = chunks.length, k1 = 1.4, b = 0.65;
+  for (const c of chunks) {
+    const tf = new Map();
+    for (const t of c._tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score = 0, matchedCurrent = 0;
+    for (const [term, w] of weights) {
+      const f = tf.get(term) ?? 0;
+      if (!f) continue;
+      if (w >= 2) matchedCurrent++;
+      const idf = Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
+      score += w * idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * c._tokens.length / avgLen));
+    }
+    // Ưu tiên chunk khớp nhiều thuật ngữ của câu hỏi hiện tại.
+    c.score = score * (1 + matchedCurrent * 0.12);
+    c.matchedCurrent = matchedCurrent;
+    delete c._tokens;
+  }
+  const ranked = chunks.filter((c) => c.score > 0)
+    .sort((a, b2) => b2.score - a.score);
+  // Câu hỏi nối tiếp mơ hồ có thể không khớp thuật ngữ hiện tại: vẫn lấy
+  // theo ngữ cảnh lịch sử. Câu hỏi độc lập ngoài tài liệu thì không bịa nguồn.
+  const hasCurrentMatch = ranked.some((c) => c.matchedCurrent > 0);
+  // Chỉ dùng lịch sử để truy hồi khi câu hỏi thật sự nối tiếp/mơ hồ.
+  // Tránh câu hỏi độc lập ngoài tài liệu bị kéo nguồn từ lượt trước.
+  const normalizedQ = question.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+  const followUpLike = qTokens.length <= 9
+    && /(^|\s)(con|the con|vay con|truong hop kia|vi du|giai thich them|noi ro hon)(\s|\?|$)/.test(normalizedQ);
+  if (!hasCurrentMatch && !followUpLike) return [];
+  const usable = hasCurrentMatch ? ranked.filter((c) => c.matchedCurrent > 0) : ranked;
+  const out = [], perSource = new Map();
+  let chars = 0;
+  for (const c of usable) {
+    const key = `${c.materialId}:${c.page}`;
+    if ((perSource.get(key) ?? 0) >= 2) continue;
+    if (out.length >= topN || chars + c.text.length > 11000) break;
+    perSource.set(key, (perSource.get(key) ?? 0) + 1);
+    chars += c.text.length;
+    const { score, matchedCurrent, ...rest } = c;
+    out.push({ ...rest, score: Number(score.toFixed(3)) });
+  }
+  return out;
+}
+
+function chatScopeMaterials(courseId, scopeType, scopeId) {
+  if (scopeType === "material") {
+    const m = find("materials", scopeId);
+    if (!m || m.courseId !== courseId) throw new Error("Tài liệu đã chọn không thuộc môn này. Hãy chọn lại phạm vi.");
+    return { mats: [m], label: m.name };
+  }
+  if (scopeType === "week") {
+    const wk = find("weeks", scopeId);
+    if (!wk || wk.courseId !== courseId) throw new Error("Tuần/chương đã chọn không thuộc môn này. Hãy chọn lại phạm vi.");
+    return { mats: db.materials.filter((m) => m.courseId === courseId && m.weekId === scopeId), label: wk.title };
+  }
+  return { mats: db.materials.filter((m) => m.courseId === courseId), label: "Toàn môn" };
+}
+
+function publicChatThread(t) {
+  const msgs = db.chatMessages.filter((m) => m.threadId === t.id);
+  return { id: t.id, courseId: t.courseId, title: t.title,
+    materialId: t.materialId ?? null,
+    scopeType: t.scopeType ?? "course", scopeId: t.scopeId ?? null,
+    allowExternal: Boolean(t.allowExternal), messageCount: msgs.length,
+    createdAt: t.createdAt, updatedAt: t.updatedAt };
+}
+function publicChatMessage(m) {
+  return { id: m.id, threadId: m.threadId, role: m.role, content: m.content,
+    sources: parseJson(m.sourcesJson, []), providerLabel: m.providerLabel ?? "",
+    createdAt: m.createdAt };
+}
+function migrateLegacyQa(courseId) {
+  if (db.chatThreads.some((t) => t.courseId === courseId)) return;
+  const legacy = db.qa.filter((q) => q.courseId === courseId).sort((a, b) => a.id - b.id);
+  if (!legacy.length) return;
+  const thread = { id: nextId("chatThreads"), courseId, title: "Hỏi đáp trước đây",
+    scopeType: "course", scopeId: null, allowExternal: false,
+    createdAt: legacy[0].createdAt ?? nowIso(), updatedAt: legacy.at(-1).createdAt ?? nowIso() };
+  db.chatThreads.push(thread);
+  for (const q of legacy) {
+    db.chatMessages.push({ id: nextId("chatMessages"), threadId: thread.id, courseId,
+      role: "user", content: q.question, sourcesJson: "[]", providerLabel: "",
+      createdAt: q.createdAt ?? nowIso() });
+    db.chatMessages.push({ id: nextId("chatMessages"), threadId: thread.id, courseId,
+      role: "assistant", content: q.answer, sourcesJson: q.sourcesJson ?? "[]",
+      providerLabel: "", createdAt: q.createdAt ?? nowIso() });
+  }
+}
+function chatSuggestions(courseId) {
+  const mats = db.materials.filter((m) => m.courseId === courseId && (m.text ?? "").trim());
+  const out = [];
+  for (const m of mats.slice(0, 4)) {
+    const pages = parseJson(m.pagesJson, []);
+    const heading = String(pages[0] ?? m.text ?? "").split("\n").map((x) => x.trim())
+      .find((x) => x.length >= 4 && x.length <= 90);
+    if (heading) out.push(`Giải thích ý chính của “${heading}” trong ${m.name}`);
+    out.push(`Tóm tắt những điểm quan trọng nhất của ${m.name}`);
+    if (out.length >= 4) break;
+  }
+  return [...new Set(out)].slice(0, 4);
 }
 
 /* ---------------- actions (cùng hợp đồng với bản Space) ---------------- */
@@ -2056,7 +2412,7 @@ function deleteCourseData(courseId) {
     if (m.blobKey) { try { unlinkSync(join(FILES_DIR, m.blobKey)); } catch { /* ignore */ } }
   }
   removeWhere("genCache", (r) => r.courseId === courseId);
-  for (const t of ["highlights", "qa", "submissions", "attempts", "notes", "flashcards", "generated", "materials", "weeks"]) {
+  for (const t of ["highlights", "qa", "chatMessages", "chatThreads", "submissions", "attempts", "notes", "flashcards", "generated", "materials", "weeks"]) {
     removeWhere(t, (r) => r.courseId === courseId);
   }
   removeWhere("courses", (r) => r.id === courseId);
@@ -2399,6 +2755,16 @@ const actions = {
         .map((h) => ({ id: h.id, quote: h.quote })) };
   },
 
+  async getSlidePreview(args) {
+    const m = args.id != null ? find("materials", args.id)
+      : db.materials.find((x) => x.blobKey && x.blobKey === args.blobKey);
+    if (!m) throw new Error("Không tìm thấy tài liệu để xem slide. Hãy tải lại trang rồi thử lại.");
+    if (m.kind !== "ppt" && m.kind !== "pptx") {
+      throw new Error("Chỉ file PPT/PPTX mới xem được dạng slide.");
+    }
+    return buildSlidePreview(m);
+  },
+
   async uploadMaterial(args) {
     let bytes;
     try { bytes = Buffer.from(args.dataBase64 ?? "", "base64"); } catch {
@@ -2678,6 +3044,163 @@ const actions = {
       .sort((a, b) => b.id - a.id).slice(0, 50)
       .map((r) => ({ id: r.id, question: r.question, answer: r.answer,
         sources: parseJson(r.sourcesJson, []), createdAt: r.createdAt })) };
+  },
+
+  async listChats(args) {
+    requireCourse(args.courseId);
+    migrateLegacyQa(args.courseId);
+    return {
+      threads: db.chatThreads.filter((t) => t.courseId === args.courseId)
+        .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).map(publicChatThread),
+      weeks: db.weeks.filter((w) => w.courseId === args.courseId)
+        .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id)
+        .map((w) => ({ id: w.id, title: w.title })),
+      materials: db.materials.filter((m) => m.courseId === args.courseId)
+        .sort((a, b) => b.id - a.id)
+        .map((m) => ({ id: m.id, weekId: m.weekId ?? null, name: m.name, kind: m.kind,
+          extractStatus: m.extractStatus, charCount: m.charCount ?? (m.text ?? "").length })),
+      suggestions: chatSuggestions(args.courseId),
+    };
+  },
+
+  async getChat(args) {
+    requireCourse(args.courseId);
+    const thread = find("chatThreads", args.threadId);
+    if (!thread || thread.courseId !== args.courseId) throw new Error("Không tìm thấy cuộc trò chuyện.");
+    return { thread: publicChatThread(thread),
+      messages: db.chatMessages.filter((m) => m.threadId === thread.id)
+        .sort((a, b) => a.id - b.id).map(publicChatMessage) };
+  },
+
+  async createChat(args) {
+    requireCourse(args.courseId);
+    const scopeType = ["course", "week", "material"].includes(args.scopeType) ? args.scopeType : "course";
+    const scopeId = scopeType === "course" ? null : (Number.isInteger(args.scopeId) ? args.scopeId : null);
+    chatScopeMaterials(args.courseId, scopeType, scopeId);
+    const materialId = Number.isInteger(args.materialId) ? args.materialId : null;
+    if (materialId != null) {
+      const mat = find("materials", materialId);
+      if (!mat || mat.courseId !== args.courseId) throw new Error("Tài liệu không thuộc môn này.");
+    }
+    const thread = { id: nextId("chatThreads"), courseId: args.courseId, materialId,
+      title: reqStr(args.title ?? "Cuộc trò chuyện mới", "Tên cuộc trò chuyện", 160).trim() || "Cuộc trò chuyện mới",
+      scopeType, scopeId, allowExternal: Boolean(args.allowExternal),
+      createdAt: nowIso(), updatedAt: nowIso() };
+    db.chatThreads.push(thread);
+    return { thread: publicChatThread(thread), messages: [] };
+  },
+
+  async renameChat(args) {
+    const thread = find("chatThreads", args.threadId);
+    if (!thread || thread.courseId !== args.courseId) throw new Error("Không tìm thấy cuộc trò chuyện.");
+    const title = reqStr(args.title, "Tên cuộc trò chuyện", 160).trim();
+    if (!title) throw new Error("Tên cuộc trò chuyện không được để trống.");
+    thread.title = title; thread.updatedAt = nowIso();
+    return { thread: publicChatThread(thread) };
+  },
+
+  async deleteChat(args) {
+    const thread = find("chatThreads", args.threadId);
+    if (!thread || thread.courseId !== args.courseId) throw new Error("Không tìm thấy cuộc trò chuyện.");
+    removeWhere("chatMessages", (m) => m.threadId === thread.id);
+    removeWhere("chatThreads", (t) => t.id === thread.id);
+    return okMsg("Đã xóa cuộc trò chuyện.");
+  },
+
+  async sendChat(args) {
+    const question = reqStr(args.question, "Câu hỏi", 4000).trim();
+    if (question.length < 2) throw new Error("Câu hỏi quá ngắn.");
+    const course = requireCourse(args.courseId);
+    const scopeType = ["course", "week", "material"].includes(args.scopeType) ? args.scopeType : "course";
+    const scopeId = scopeType === "course" ? null : (Number.isInteger(args.scopeId) ? args.scopeId : null);
+    const { mats, label: scopeLabel } = chatScopeMaterials(args.courseId, scopeType, scopeId);
+    const allowExternal = Boolean(args.allowExternal);
+    let thread = args.threadId != null ? find("chatThreads", args.threadId) : null;
+    if (args.threadId != null && (!thread || thread.courseId !== args.courseId)) {
+      throw new Error("Không tìm thấy cuộc trò chuyện.");
+    }
+    const viewerMaterialId = Number.isInteger(args.materialId) ? args.materialId : null;
+    const viewerMaterial = viewerMaterialId != null ? find("materials", viewerMaterialId) : null;
+    if (viewerMaterialId != null && (!viewerMaterial || viewerMaterial.courseId !== args.courseId)) {
+      throw new Error("Tài liệu đang xem không thuộc môn này.");
+    }
+    if (!thread) {
+      thread = { id: nextId("chatThreads"), courseId: args.courseId, materialId: viewerMaterialId,
+        title: viewerMaterial ? `Hỏi: ${viewerMaterial.name}`.slice(0, 80) : question.slice(0, 80),
+        scopeType, scopeId, allowExternal,
+        createdAt: nowIso(), updatedAt: nowIso() };
+      db.chatThreads.push(thread);
+    }
+    const prior = db.chatMessages.filter((m) => m.threadId === thread.id)
+      .sort((a, b) => a.id - b.id);
+    const historyText = prior.slice(-6)
+      .map((m) => `${m.role === "user" ? "Người học" : "Trợ lý"}: ${String(m.content).slice(0, 900)}`)
+      .join("\n");
+    const userMsg = { id: nextId("chatMessages"), threadId: thread.id, courseId: args.courseId,
+      role: "user", content: question, sourcesJson: "[]", providerLabel: "", createdAt: nowIso() };
+    db.chatMessages.push(userMsg);
+    if (prior.length === 0 && thread.title === "Cuộc trò chuyện mới") thread.title = question.slice(0, 80);
+    thread.scopeType = scopeType; thread.scopeId = scopeId; thread.allowExternal = allowExternal;
+    if (viewerMaterialId != null) thread.materialId = viewerMaterialId;
+    thread.updatedAt = nowIso();
+
+    const readable = mats.filter((m) => String(m.text ?? "").trim());
+    let hits = retrieve(readable, question, 8, historyText);
+    // Chat trong trình xem tài liệu: trang/slide đang xem luôn là ngữ cảnh
+    // đầu tiên để trả lời được "slide này/trang này" và trích đúng vị trí.
+    const currentPage = Number.isInteger(args.currentPage) && args.currentPage > 0 ? args.currentPage : null;
+    if (viewerMaterial && currentPage) {
+      const pages = parseJson(viewerMaterial.pagesJson, []);
+      const pageText = String(pages[currentPage - 1] ?? "").trim();
+      const isSlide = viewerMaterial.kind === "ppt" || viewerMaterial.kind === "pptx";
+      if (pageText) {
+        const current = { materialId: viewerMaterial.id, materialName: viewerMaterial.name,
+          kind: viewerMaterial.kind, page: currentPage,
+          source: `${viewerMaterial.name} · ${isSlide ? "slide" : "trang"} ${currentPage}`,
+          text: pageText.slice(0, 1800), score: 999 };
+        hits = [current, ...hits.filter((h) => !(h.materialId === viewerMaterial.id && h.page === currentPage))].slice(0, 8);
+      }
+    }
+    const sources = hits.map((h, i) => ({ index: i + 1, materialId: h.materialId,
+      materialName: h.materialName, kind: h.kind, page: h.page, source: h.source,
+      excerpt: h.text.slice(0, 700) }));
+    const en = uiLangOf(args) === "en";
+    let answer, providerLabel = "";
+    if (!hits.length && !allowExternal) {
+      answer = en
+        ? `I could not find this in the selected materials (${scopeLabel}). I will not guess beyond the uploaded documents. Try the exact term used in the slides, widen the scope, or turn on “Expand beyond the materials”.`
+        : `Em không tìm thấy nội dung này trong phạm vi tài liệu đã chọn (${scopeLabel}) nên không suy đoán ngoài tài liệu đã upload. Anh thử dùng đúng thuật ngữ trong slide, mở rộng phạm vi, hoặc bật “Mở rộng ngoài tài liệu”.`;
+    } else {
+      const system = en
+        ? `You are a study tutor for "${course.name}". Answer in clear English. Use the conversation history only to resolve follow-up references. For material-based claims, use ONLY the numbered passages and cite them inline like [1], [2]. Never invent a citation. If passages are insufficient, say exactly what is missing. ${allowExternal ? "After the material-based part, you may add a clearly separated section titled \"Outside the materials\" for general knowledge; never present it as coming from the documents." : "Do not add knowledge outside the passages."} Be direct and concise; short bullets when useful.`
+        : `Bạn là gia sư môn "${course.name}". Trả lời bằng tiếng Việt dễ hiểu, giữ thuật ngữ tiếng Anh kèm giải thích ngắn khi cần. Dùng lịch sử hội thoại chỉ để hiểu câu hỏi nối tiếp. Mọi khẳng định dựa trên tài liệu chỉ được lấy từ các đoạn đánh số và phải trích dẫn ngay trong câu dạng [1], [2]. Không bịa trích dẫn. Nếu tài liệu chưa đủ, nói rõ còn thiếu gì. ${allowExternal ? "Sau phần dựa trên tài liệu, có thể thêm mục tách riêng tiêu đề \"Ngoài tài liệu\" cho kiến thức chung; tuyệt đối không trình bày phần đó như nội dung tài liệu." : "Không bổ sung kiến thức ngoài các đoạn tài liệu."} Trả lời thẳng, gọn; dùng gạch đầu dòng ngắn khi nhiều ý.`;
+      const prompt = [
+        system,
+        historyText ? `\nLịch sử hội thoại gần đây:\n${historyText}` : "",
+        `\nPhạm vi tài liệu: ${scopeLabel}`,
+        viewerMaterial && currentPage
+          ? `Người học đang xem ${viewerMaterial.kind === "ppt" || viewerMaterial.kind === "pptx" ? "slide" : "trang"} ${currentPage} của ${viewerMaterial.name}; đoạn [1] là trang/slide hiện tại. Khi câu hỏi nói "slide này/trang này/đoạn này" hãy hiểu là vị trí đó.`
+          : "",
+        hits.length
+          ? `\nCác đoạn tài liệu liên quan:\n${hits.map((h, i) => `[${i + 1}] ${h.source}\n${h.text}`).join("\n\n")}`
+          : "\nKhông tìm thấy đoạn tài liệu liên quan trong phạm vi đã chọn.",
+        `\nCâu hỏi hiện tại: ${question}`,
+      ].join("\n");
+      saveDb(); // giữ câu hỏi kể cả khi provider lỗi/hết quota
+      const out = await aiComplete(prompt, obj({ answer: str }), [],
+        { kind: "qa", thinkingLevel: "low", maxOutputTokens: geminiMaxOutputTokens("qa") });
+      providerLabel = out.label;
+      answer = String(out.data.answer ?? "").trim();
+      if (!answer) throw new Error("AI trả về câu trả lời rỗng. Hãy thử lại.");
+      if (out.fellBack) answer += `\n\n— ${en ? "Answered by" : "Trả lời bằng"} ${out.label}${fallbackNote(out)}`;
+    }
+    const assistantMsg = { id: nextId("chatMessages"), threadId: thread.id, courseId: args.courseId,
+      role: "assistant", content: answer, sourcesJson: JSON.stringify(sources),
+      providerLabel, createdAt: nowIso() };
+    db.chatMessages.push(assistantMsg);
+    thread.updatedAt = nowIso();
+    return { thread: publicChatThread(thread), userMessage: publicChatMessage(userMsg),
+      message: publicChatMessage(assistantMsg), sources, providerLabel, scopeLabel };
   },
 
   async feynman(args) {
@@ -2990,12 +3513,13 @@ const actions = {
       app: "app-hoc-tap", version: 2, exportedAt: nowIso(),
       courses: db.courses, weeks: db.weeks, materials: strip(db.materials),
       generated: db.generated, flashcards: db.flashcards, attempts: db.attempts, notes: db.notes,
+      qa: db.qa, chatThreads: db.chatThreads, chatMessages: db.chatMessages,
     }, null, 2) };
   },
 
   async importAll(args) {
     const data = parseJson(args.json ?? "", null);
-    const tables = ["courses", "weeks", "materials", "generated", "flashcards", "attempts", "notes"];
+    const tables = ["courses", "weeks", "materials", "generated", "flashcards", "attempts", "notes", "qa", "chatThreads", "chatMessages"];
     if (!data || typeof data !== "object") throw new Error("File không đúng định dạng backup của app. Dữ liệu hiện tại chưa bị thay đổi.");
     for (const t of tables) {
       if (data[t] !== undefined && (!Array.isArray(data[t]) || data[t].some((r) => !r || typeof r !== "object"))) {
@@ -3047,7 +3571,19 @@ const actions = {
     db.notes = norm(data.notes).map((n) => ({ weekId: null, title: "", body: "", pinned: 0, concept: "",
       createdAt: nowIso(), updatedAt: nowIso(), ...n, title: S(n.title), body: S(n.body),
       pinned: n.pinned ? 1 : 0, concept: S(n.concept) }));
-    db.highlights = []; db.qa = []; db.submissions = []; db.genCache = [];
+    db.qa = norm(data.qa).map((q) => ({ id: q.id, courseId: N(q.courseId), question: S(q.question),
+      answer: S(q.answer), sourcesJson: typeof q.sourcesJson === "string" ? q.sourcesJson : "[]",
+      createdAt: S(q.createdAt, nowIso()) }));
+    db.chatThreads = norm(data.chatThreads).map((t) => ({ id: t.id, courseId: N(t.courseId),
+      materialId: Number.isInteger(t.materialId) ? t.materialId : null,
+      title: S(t.title, "Cuộc trò chuyện"), scopeType: ["course", "week", "material"].includes(t.scopeType) ? t.scopeType : "course",
+      scopeId: Number.isInteger(t.scopeId) ? t.scopeId : null, allowExternal: Boolean(t.allowExternal),
+      createdAt: S(t.createdAt, nowIso()), updatedAt: S(t.updatedAt, nowIso()) }));
+    db.chatMessages = norm(data.chatMessages).map((m) => ({ id: m.id, threadId: N(m.threadId), courseId: N(m.courseId),
+      role: m.role === "user" ? "user" : "assistant", content: S(m.content),
+      sourcesJson: typeof m.sourcesJson === "string" ? m.sourcesJson : "[]",
+      providerLabel: S(m.providerLabel), createdAt: S(m.createdAt, nowIso()) }));
+    db.highlights = []; db.submissions = []; db.genCache = [];
     for (const t of TABLES) {
       db.seq[t] = db[t].reduce((mx, r) => Math.max(mx, r.id ?? 0), 0);
     }

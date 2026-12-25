@@ -3,6 +3,36 @@
 Định dạng dựa trên [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 Dự án áp dụng [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.6.3] - 2026-12-25
+
+### Đã thêm
+
+- Chat hỏi–đáp ngay trong trình xem tài liệu: mở panel cạnh slide/trang
+  đang xem, mặc định hỏi chính tài liệu đó và hiểu câu hỏi kiểu “slide
+  này/trang này”, có thể mở rộng phạm vi sang tuần hoặc toàn môn; bấm
+  nguồn để nhảy tới đúng trang/slide. Lịch sử được lưu theo tài liệu.
+- Chat hỏi–đáp theo tài liệu đã tải lên trong từng môn học: nhiều cuộc trò
+  chuyện được lưu cục bộ, hỏi tiếp nối theo ngữ cảnh, câu hỏi gợi ý, đổi
+  tên và xóa cuộc trò chuyện.
+- Chọn phạm vi trả lời theo toàn môn, tuần/chương hoặc một tài liệu.
+  Câu trả lời trích nguồn theo tên tệp và trang/slide; bấm nguồn để mở
+  đúng trang hoặc slide. Nội dung không có trong phạm vi đã chọn sẽ được
+  thông báo rõ thay vì suy đoán. Tùy chọn mở rộng ngoài tài liệu tắt theo
+  mặc định và phần bổ sung luôn được tách riêng.
+- Lịch sử chat nằm trong dữ liệu sao lưu/xuất của ứng dụng và không chứa
+  khóa API.
+
+## [1.6.2] - 2026-12-25
+
+### Đã thêm
+
+- Xem slide PPT/PPTX trực tiếp trong tab **File gốc**: sân khấu tỉ lệ
+  16:9 gồm tiêu đề, nội dung và ảnh của từng slide, nút chuyển slide
+  trước/sau, dải thumbnail để chọn slide và phím mũi tên trái/phải.
+  Tài liệu đã tải lên từ các phiên bản trước cũng xem được vì nội dung
+  slide được trích lại từ tệp gốc đã lưu. Nút tải tệp gốc vẫn được giữ;
+  ảnh quá lớn hoặc vượt giới hạn hiển thị sẽ được thông báo rõ ràng.
+
 ## [1.6.1] - 2026-12-25
 
 ### Đã thêm

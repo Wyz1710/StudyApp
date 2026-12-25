@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, bytesToBase64 } from "./sdk-client";
 import { PdfViewer } from "./sdk-pdf";
@@ -878,6 +878,94 @@ function Materials({ course, weeks, materials, notify }: {
   );
 }
 
+/* Trình xem slide PPT/PPTX trong tab File gốc: sân khấu 16:9, prev/next,
+   thumbnail. Dữ liệu từ getSlidePreview (server trích lại từ file gốc). */
+function SlideViewer({ materialId }: { materialId: number }) {
+  const [preview, setPreview] = useState<any>(null);
+  const [error, setError] = useState("");
+  const [current, setCurrent] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    api.getSlidePreview({ id: materialId })
+      .then((r: any) => { if (alive) setPreview(r); })
+      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : "Không xem được slide."); });
+    return () => { alive = false; };
+  }, [materialId]);
+  if (error) return <div className="slide-viewer-msg error">{error}</div>;
+  if (!preview) return <div className="slide-viewer-msg">Đang tải bản xem slide…</div>;
+  const slides = preview.slides ?? [];
+  if (!slides.length) return <div className="slide-viewer-msg error">File không có slide nào để hiển thị.</div>;
+  const slide = slides[Math.min(current, slides.length - 1)];
+  const lines = String(slide.text || "").split("\n");
+  const titleIdx = lines.findIndex((l: string) => l.trim());
+  const titleOf = (sl: any, i: number) =>
+    String(sl.text || "").split("\n").map((l: string) => l.trim()).find(Boolean) || `Slide ${i + 1}`;
+  return (
+    <div className="slide-viewer" tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") setCurrent((c) => Math.max(0, c - 1));
+        if (e.key === "ArrowRight") setCurrent((c) => Math.min(slides.length - 1, c + 1));
+      }}>
+      <div className="slide-viewer-bar">
+        <button type="button" className="slide-nav-btn" disabled={current === 0}
+          onClick={() => setCurrent(current - 1)}>← Trước</button>
+        <span className="slide-count">Slide {current + 1}/{preview.totalSlides || slides.length}</span>
+        <span className="slide-hint">Bấm thumbnail hoặc dùng phím ← → để chuyển slide</span>
+        <button type="button" className="slide-nav-btn" disabled={current >= slides.length - 1}
+          onClick={() => setCurrent(current + 1)}>Sau →</button>
+      </div>
+      <div className={`slide-stage${titleIdx < 0 && slide.images?.length ? " only-images" : ""}`}>
+        {titleIdx >= 0 && (
+          <div className="slide-stage-text">
+            <h3 className="slide-stage-title">{lines[titleIdx].trim()}</h3>
+            <div className="slide-stage-body">
+              {lines.slice(titleIdx + 1).filter((l: string) => l.trim()).map((l: string, i: number) => {
+                const line = l.trim();
+                const bullet = /^[•·\-–*▪◦]\s*/.test(line);
+                return <div key={i} className={bullet ? "slide-bullet" : "slide-line"}>
+                  {bullet ? `• ${line.replace(/^[•·\-–*▪◦]\s*/, "")}` : line}
+                </div>;
+              })}
+            </div>
+          </div>
+        )}
+        {slide.images?.length > 0 && (
+          <div className={`slide-stage-images count-${Math.min(slide.images.length, 4)}`}>
+            {slide.images.map((img: any, i: number) => (
+              <img key={i} alt={`Ảnh trong slide ${current + 1}`}
+                src={`data:${img.mime};base64,${img.dataBase64}`} />
+            ))}
+          </div>
+        )}
+        {titleIdx < 0 && !slide.images?.length && (
+          <div className="slide-stage-empty">Slide này không có text hoặc ảnh trích xuất được.</div>
+        )}
+      </div>
+      {slides.length > 1 && (
+        <div className="slide-thumbs">
+          {slides.map((sl: any, i: number) => (
+            <button key={i} type="button" aria-label={`Mở slide ${i + 1}`}
+              className={`slide-thumb${i === current ? " active" : ""}`} onClick={() => setCurrent(i)}>
+              {sl.images?.[0] && <img alt="" loading="lazy"
+                src={`data:${sl.images[0].mime};base64,${sl.images[0].dataBase64}`} />}
+              <span className="slide-thumb-no">SLIDE {i + 1}</span>
+              <span className="slide-thumb-title">{titleOf(sl, i)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {(preview.warning || preview.omittedImages > 0) && (
+        <p className="slide-viewer-note">
+          {[preview.warning,
+            preview.omittedImages > 0
+              ? `${preview.omittedImages} ảnh quá lớn hoặc vượt giới hạn hiển thị đã được bỏ qua; tải file gốc để xem đầy đủ.`
+              : ""].filter(Boolean).join(" ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function MaterialViewer({ course, materialId, notify, onClose }: {
   course: Course; materialId: number; notify: (t: string, e?: boolean) => void; onClose: () => void;
 }) {
@@ -993,6 +1081,9 @@ function MaterialViewer({ course, materialId, notify, onClose }: {
               )}
               {m.fileUrl && m.kind === "image" && (
                 <img src={m.fileUrl} alt={`Ảnh tài liệu ${m.name}`} className="max-h-[60dvh] w-full rounded-md border border-[var(--border)] object-contain" />
+              )}
+              {m.fileUrl && (m.kind === "ppt" || m.kind === "pptx") && (
+                <SlideViewer materialId={materialId} />
               )}
               {m.fileUrl && m.kind !== "pdf" && m.kind !== "image" && (
                 <a href={m.fileUrl} target="_blank" rel="noreferrer" className={btnGhost}>

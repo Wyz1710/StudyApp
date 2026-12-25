@@ -1406,6 +1406,9 @@ export function NotesModule(props: ModuleProps) {
 
 /* ================= Q&A ================= */
 
+// Bản desktop dùng public/chat.js + chat.css cho chat nhiều lượt theo tài
+// liệu (actions listChats/getChat/sendChat/renameChat/deleteChat ở server).
+// Component dưới đây là giao diện hỏi một lượt dự phòng khi không có overlay.
 export function QaModule(props: ModuleProps) {
   const qc = useQueryClient();
   const qaQ = useQuery({ queryKey: ["qa", props.course.id], queryFn: () => api.listQa({ courseId: props.course.id }) });
