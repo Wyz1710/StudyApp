@@ -30,7 +30,7 @@ Các màn hình học giữ giao diện panel giấy yên tĩnh, tập trung và
 Quy trình sử dụng:
 
 1. Tạo môn học.
-2. Tải tài liệu theo tuần hoặc chương.
+2. Tải tài liệu theo tuần hoặc chương (PDF, DOCX, PPT/PPTX, ảnh, text và mã nguồn).
 3. Chọn phạm vi và tạo nội dung trong từng mô-đun.
 4. Ôn tập, luyện bài và kiểm tra tiến độ.
 

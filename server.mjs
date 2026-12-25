@@ -33,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.0";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.1";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -1000,6 +1000,217 @@ function xmlText(xml, paraTag) {
   return cleanText(decoded);
 }
 
+/* ---- PPT cũ (PowerPoint 97-2003): OLE/CFB + record MS-PPT, tự parse ----
+   Không thêm dependency. Mọi vòng lặp/chuỗi sector đều có giới hạn và
+   kiểm tra biên để file hỏng/độc không làm treo hay crash server. */
+function extractPptPages(bytes) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const u16 = (o) => dv.getUint16(o, true);
+  const u32 = (o) => dv.getUint32(o, true);
+  const SIG = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  if (buf.length < 512 || SIG.some((b, i) => buf[i] !== b)) {
+    throw new Error("File .ppt không đúng định dạng PowerPoint cũ (OLE) hoặc đã hỏng. Nếu file thực chất là .pptx, hãy đổi đuôi thành .pptx rồi upload lại.");
+  }
+  const sectorShift = u16(30), miniShift = u16(32);
+  if (![9, 12].includes(sectorShift) || miniShift !== 6) throw new Error("File .ppt có cấu trúc OLE không hợp lệ.");
+  const sectorSize = 1 << sectorShift, miniSize = 1 << miniShift;
+  const miniCutoff = u32(56) || 4096;
+  const sectorCount = Math.floor((buf.length - 512) / sectorSize);
+  const sectorAt = (id) => {
+    if (!Number.isInteger(id) || id < 0 || id >= sectorCount) throw new Error("File .ppt hỏng: tham chiếu sector ngoài phạm vi.");
+    const start = 512 + id * sectorSize;
+    return buf.subarray(start, start + sectorSize);
+  };
+  // DIFAT -> danh sách sector FAT (gồm chuỗi DIFAT phụ)
+  const fatSectorIds = [];
+  for (let i = 0; i < 109; i++) { const id = u32(76 + i * 4); if (id < 0xfffffffa) fatSectorIds.push(id); }
+  let difatId = u32(68);
+  const seenDifat = new Set();
+  while (difatId < 0xfffffffa && !seenDifat.has(difatId) && seenDifat.size <= sectorCount) {
+    seenDifat.add(difatId);
+    const sec = sectorAt(difatId), per = sectorSize / 4 - 1;
+    for (let i = 0; i < per; i++) { const id = dv.getUint32(sec.byteOffset - buf.byteOffset + i * 4, true); if (id < 0xfffffffa) fatSectorIds.push(id); }
+    difatId = dv.getUint32(sec.byteOffset - buf.byteOffset + per * 4, true);
+  }
+  if (!fatSectorIds.length || fatSectorIds.length > sectorCount) throw new Error("File .ppt hỏng: không đọc được bảng FAT.");
+  const fat = [];
+  for (const id of fatSectorIds) {
+    const sec = sectorAt(id), base = sec.byteOffset - buf.byteOffset;
+    for (let i = 0; i < sectorSize / 4; i++) fat.push(dv.getUint32(base + i * 4, true));
+  }
+  const chainBytes = (startId, table, unitSize, source) => {
+    const chunks = [], seen = new Set();
+    let id = startId;
+    while (id < 0xfffffffa) {
+      if (seen.has(id) || id >= table.length) throw new Error("File .ppt hỏng: chuỗi sector bị vòng lặp hoặc ngoài phạm vi.");
+      seen.add(id);
+      chunks.push(source(id));
+      if (chunks.length > table.length + 1) throw new Error("File .ppt hỏng: chuỗi sector quá dài.");
+      id = table[id];
+    }
+    const out = new Uint8Array(chunks.length * unitSize);
+    chunks.forEach((c, i) => out.set(c.subarray(0, unitSize), i * unitSize));
+    return out;
+  };
+  const regularChain = (startId) => chainBytes(startId, fat, sectorSize, sectorAt);
+  // Thư mục (directory)
+  const dirBytes = regularChain(u32(48));
+  const entries = [];
+  for (let o = 0; o + 128 <= dirBytes.length && entries.length < 4096; o += 128) {
+    const nameLen = dirBytes[o + 64] | (dirBytes[o + 65] << 8);
+    if (nameLen < 2 || nameLen > 64) continue;
+    const name = new TextDecoder("utf-16le").decode(dirBytes.subarray(o, o + nameLen - 2));
+    const sizeLo = new DataView(dirBytes.buffer, dirBytes.byteOffset + o).getUint32(120, true);
+    const sizeHi = new DataView(dirBytes.buffer, dirBytes.byteOffset + o).getUint32(124, true);
+    entries.push({
+      name, type: dirBytes[o + 66],
+      start: new DataView(dirBytes.buffer, dirBytes.byteOffset + o).getUint32(116, true),
+      size: sizeHi * 0x100000000 + sizeLo,
+    });
+  }
+  const root = entries.find((e) => e.type === 5);
+  const findStream = (n) => entries.find((e) => e.type === 2 && e.name.toLowerCase() === n.toLowerCase());
+  let miniFat = null, miniStream = null;
+  const readStream = (entry) => {
+    if (!entry) return null;
+    if (entry.size > 64 * 1024 * 1024) throw new Error("File .ppt hỏng: stream khai báo kích thước quá lớn.");
+    let data;
+    if (entry.size < miniCutoff && root && entry !== root) {
+      if (!miniFat) {
+        const mf = u32(60) < 0xfffffffa ? regularChain(u32(60)) : new Uint8Array(0);
+        miniFat = [];
+        const mdv = new DataView(mf.buffer, mf.byteOffset, mf.byteLength);
+        for (let i = 0; i + 4 <= mf.length; i += 4) miniFat.push(mdv.getUint32(i, true));
+        miniStream = regularChain(root.start);
+      }
+      data = chainBytes(entry.start, miniFat, miniSize, (id) => {
+        const s = id * miniSize;
+        if (s + miniSize > miniStream.length) throw new Error("File .ppt hỏng: mini sector ngoài phạm vi.");
+        return miniStream.subarray(s, s + miniSize);
+      });
+    } else {
+      data = regularChain(entry.start);
+    }
+    if (data.length < entry.size) throw new Error("File .ppt hỏng: stream bị cắt ngắn.");
+    return data.subarray(0, entry.size);
+  };
+  const docStream = readStream(findStream("PowerPoint Document"));
+  if (!docStream) {
+    if (findStream("EncryptedSummary")) throw new Error("File .ppt được đặt mật khẩu/mã hóa nên không trích xuất được. Hãy mở file, bỏ mật khẩu hoặc lưu lại thành .pptx rồi upload.");
+    throw new Error("File .ppt không chứa stream PowerPoint Document (file hỏng hoặc không phải bản trình chiếu).");
+  }
+  const currentUser = readStream(findStream("Current User"));
+
+  /* Record MS-PPT: header 8 byte (ver/instance, type, length). */
+  const RT = { document: 1000, slide: 1006, notes: 1008, slidePersist: 1011, mainMaster: 1016,
+    textChars: 4000, textBytes: 4008, slideListWithText: 4080, userEdit: 4085, persistDir: 6002 };
+  const sdv = new DataView(docStream.buffer, docStream.byteOffset, docStream.byteLength);
+  let recordCount = 0;
+  const cleanAtom = (t) => cleanText(t.replace(/\0/g, "").replace(/[\r\v\f]/g, "\n")
+    .replace(/[\x01-\x08\x0e-\x1f\x7f]/g, ""));
+  const decodeAtom = (type, start, len) => {
+    const raw = docStream.subarray(start, start + len);
+    if (type === RT.textChars) return cleanAtom(new TextDecoder("utf-16le").decode(raw.subarray(0, raw.length - (raw.length % 2))));
+    try { return cleanAtom(new TextDecoder("windows-1258").decode(raw)); }
+    catch { return cleanAtom(new TextDecoder("windows-1252").decode(raw)); }
+  };
+  // Duyệt record trong [start,end); visitor trả "skip" để không đi vào container.
+  const walk = (start, end, depth, visitor) => {
+    if (depth > 32) return;
+    let o = start;
+    while (o + 8 <= end) {
+      if (++recordCount > 300000) throw new Error("File .ppt có quá nhiều record, không xử lý được.");
+      const verInst = sdv.getUint16(o, true), type = sdv.getUint16(o + 2, true);
+      const len = sdv.getUint32(o + 4, true);
+      const payload = o + 8, next = payload + len;
+      if (next > end || next < payload) throw new Error("File .ppt hỏng: cấu trúc record không hợp lệ.");
+      const rec = { offset: o, ver: verInst & 0x0f, instance: verInst >> 4, type, payload, len, end: next };
+      const action = visitor(rec);
+      if (action !== "skip" && rec.ver === 0x0f && len >= 8) walk(payload, next, depth + 1, visitor);
+      o = next;
+    }
+  };
+  const collectText = (start, end) => {
+    const parts = [];
+    let chars = 0;
+    walk(start, end, 0, (rec) => {
+      if (rec.type === RT.notes || rec.type === RT.mainMaster) return "skip";
+      if ((rec.type === RT.textChars || rec.type === RT.textBytes) && rec.len > 0 && chars < 2000000) {
+        const t = decodeAtom(rec.type, rec.payload, rec.len);
+        if (t && parts[parts.length - 1] !== t) { parts.push(t); chars += t.length; }
+        return "skip";
+      }
+      return undefined;
+    });
+    return cleanText(parts.join("\n"));
+  };
+  // Slide theo thứ tự xuất hiện trong stream + danh sách outline (SlideListWithText)
+  const fileSlides = [], outline = [];
+  walk(0, docStream.length, 0, (rec) => {
+    if (rec.type === RT.slide && rec.ver === 0x0f) {
+      if (fileSlides.length < 2000) fileSlides.push({ offset: rec.offset, text: collectText(rec.payload, rec.end) });
+      return "skip";
+    }
+    if (rec.type === RT.slideListWithText && rec.ver === 0x0f && (rec.instance === 0 || !outline.length)) {
+      const groups = [];
+      walk(rec.payload, rec.end, 0, (r) => {
+        if (r.type === RT.slidePersist && r.len >= 4) groups.push({ persistId: sdv.getUint32(r.payload, true), parts: [] });
+        else if ((r.type === RT.textChars || r.type === RT.textBytes) && groups.length && r.len > 0) {
+          const t = decodeAtom(r.type, r.payload, r.len);
+          if (t) groups[groups.length - 1].parts.push(t);
+        }
+        return r.ver === 0x0f ? undefined : "skip";
+      });
+      if (groups.length && (rec.instance === 0 || !outline.length)) {
+        outline.length = 0;
+        outline.push(...groups.map((g) => ({ persistId: g.persistId, text: cleanText(g.parts.join("\n")) })));
+      }
+      return "skip";
+    }
+    if (rec.type === RT.notes || rec.type === RT.mainMaster) return "skip";
+    return undefined;
+  });
+  // Thứ tự trình chiếu thật: outline persistId -> offset qua PersistDirectory
+  if (outline.length && fileSlides.length) {
+    try {
+      const persistOffsets = new Map();
+      let editOffset = currentUser && currentUser.length >= 12
+        ? new DataView(currentUser.buffer, currentUser.byteOffset).getUint32(8, true) : 0xffffffff;
+      const seenEdits = new Set();
+      while (editOffset < docStream.length - 8 && !seenEdits.has(editOffset) && seenEdits.size < 100) {
+        seenEdits.add(editOffset);
+        if (sdv.getUint16(editOffset + 2, true) !== RT.userEdit) break;
+        const p = editOffset + 8, len = sdv.getUint32(editOffset + 4, true);
+        if (len < 20 || p + len > docStream.length) break;
+        const prevEdit = sdv.getUint32(p + 8, true), dirOffset = sdv.getUint32(p + 12, true);
+        if (dirOffset < docStream.length - 8 && sdv.getUint16(dirOffset + 2, true) === RT.persistDir) {
+          const dp = dirOffset + 8, dend = Math.min(dp + sdv.getUint32(dirOffset + 4, true), docStream.length);
+          let o = dp;
+          while (o + 4 <= dend) {
+            const v = sdv.getUint32(o, true); o += 4;
+            const firstId = v & 0xfffff, count = v >>> 20;
+            if (count > 100000 || o + count * 4 > dend) break;
+            for (let i = 0; i < count; i++, o += 4) {
+              if (!persistOffsets.has(firstId + i)) persistOffsets.set(firstId + i, sdv.getUint32(o, true));
+            }
+          }
+        }
+        editOffset = prevEdit;
+      }
+      const byOffset = new Map(fileSlides.map((s) => [s.offset, s.text]));
+      const ordered = outline.map((g) => byOffset.get(persistOffsets.get(g.persistId)));
+      if (ordered.filter((t) => t !== undefined).length >= Math.ceil(outline.length / 2)) {
+        return ordered.map((t, i) => t ?? outline[i].text);
+      }
+    } catch { /* thứ tự file vẫn dùng được */ }
+  }
+  if (fileSlides.length) return fileSlides.map((s) => s.text);
+  if (outline.length) return outline.map((g) => g.text);
+  const all = collectText(0, docStream.length);
+  return all ? [all] : [];
+}
+
 async function extractFile(name, mime, bytes) {
   const ext = (name.split(".").pop() ?? "").toLowerCase();
   try {
@@ -1031,6 +1242,12 @@ async function extractFile(name, mime, bytes) {
       const text = pages.join("\n\n");
       return { pages, text, kind: "pptx", status: text.trim() ? "ok" : "empty", error: text.trim() ? "" : "PPTX không có text (slide toàn ảnh?)." };
     }
+    if (ext === "ppt" || mime === "application/vnd.ms-powerpoint") {
+      const pages = extractPptPages(bytes);
+      const text = pages.join("\n\n");
+      return { pages, text, kind: "ppt", status: text.trim() ? "ok" : "empty",
+        error: text.trim() ? "" : "PPT không có text trích xuất được (slide toàn ảnh hoặc file được mã hóa?). Hãy dán text thủ công hoặc lưu lại thành .pptx rồi upload." };
+    }
     if (["txt", "md", "markdown", "py", "js", "ts", "java", "c", "cpp", "h", "hpp", "cs", "sql", "json", "html", "css", "csv", "log"].includes(ext) || mime.startsWith("text/")) {
       const text = cleanText(new TextDecoder().decode(bytes));
       return { pages: [text], text, kind: ext === "md" ? "md" : "text", status: text ? "ok" : "empty", error: text ? "" : "File rỗng." };
@@ -1053,7 +1270,7 @@ async function extractFile(name, mime, bytes) {
       error: `Chưa hỗ trợ trích xuất .${ext}. File vẫn được lưu; hãy dán text thủ công ở phần chi tiết tài liệu.` };
   } catch (e) {
     return { pages: [], text: "", kind: ext || "file", status: "error",
-      error: `Trích xuất thất bại: ${e?.message ?? e}. File vẫn được lưu; hãy dán text thủ công.` };
+      error: `Trích xuất thất bại: ${String(e?.message ?? e).replace(/\.+$/, "")}. File vẫn được lưu; hãy dán text thủ công.` };
   }
 }
 

@@ -3,6 +3,15 @@
 Định dạng dựa trên [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 Dự án áp dụng [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.6.1] - 2026-12-25
+
+### Đã thêm
+
+- Hỗ trợ tải lên và trích xuất văn bản từ tệp PowerPoint cũ `.ppt`
+  (PowerPoint 97–2003), tách nội dung theo từng slide để dùng cho các
+  mô-đun tạo nội dung như các định dạng tài liệu khác. Tệp hỏng, tệp đặt
+  mật khẩu hoặc slide không có văn bản sẽ hiển thị thông báo rõ ràng.
+
 ## [1.6.0] - 2026-12-24
 
 ### Đã thêm

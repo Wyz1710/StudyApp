@@ -1,4 +1,4 @@
-/* Trang chủ 3D (v1.6.0): scene toàn màn hình + overlay tối thiểu.
+/* Trang chủ 3D (v1.6.1): scene toàn màn hình + overlay tối thiểu.
    DOM 2D gốc ẩn đi nhưng vẫn là nguồn dữ liệu/nút bấm thật (fallback khi
    WebGL lỗi: bỏ class sa-home3d là quay lại giao diện 2D nguyên vẹn). */
 body.sa-home3d{overflow:hidden}

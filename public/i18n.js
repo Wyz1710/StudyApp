@@ -54,7 +54,7 @@
     // tài liệu
     ["Kéo thả hoặc bấm để chọn file tài liệu","Drag and drop or click to choose material files"],
     ["Thả file vào đây hoặc bấm để chọn","Drop files here or click to choose"],
-    ["PDF · DOCX · PPTX · ảnh · text · code — tối đa 12MB/file","PDF · DOCX · PPTX · images · text · code — max 12MB/file"],
+    ["PDF · DOCX · PPT/PPTX · ảnh · text · code — tối đa 12MB/file","PDF · DOCX · PPT/PPTX · images · text · code — max 12MB/file"],
     ["Chọn file tài liệu","Choose material files"],["Dán text làm tài liệu","Paste text as material"],
     ["Tên tài liệu text","Text material name"],["Tên tài liệu","Material name"],["Nội dung text tài liệu","Material text content"],
     ["Nội dung text","Text content"],["Thêm tài liệu","Add material"],["File gốc","Original file"],

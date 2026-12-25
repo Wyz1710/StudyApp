@@ -747,9 +747,9 @@ function Materials({ course, weeks, materials, notify }: {
           <Upload size={26} strokeWidth={1.6} />
         </span>
         <p className="mt-4 text-lg font-extrabold tracking-tight">Thả file vào đây hoặc bấm để chọn</p>
-        <p className="mt-1 text-sm text-[var(--dim)]">PDF · DOCX · PPTX · ảnh · text · code — tối đa 12MB/file</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">PDF · DOCX · PPT/PPTX · ảnh · text · code — tối đa 12MB/file</p>
         <input ref={fileRef} type="file" multiple className="hidden" aria-label="Chọn file tài liệu"
-          accept=".pdf,.docx,.pptx,.txt,.md,.py,.js,.ts,.java,.c,.cpp,.h,.hpp,.cs,.sql,.json,.html,.css,.csv,image/*"
+          accept=".pdf,.docx,.ppt,.pptx,.txt,.md,.py,.js,.ts,.java,.c,.cpp,.h,.hpp,.cs,.sql,.json,.html,.css,.csv,image/*"
           onChange={(e) => { if (e.target.files) void uploadFiles(e.target.files); e.target.value = ""; }} />
       </div>
       {uploading.length > 0 && (
