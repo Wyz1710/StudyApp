@@ -97,3 +97,4 @@
 .doc-viewer-with-chat{grid-template-columns:minmax(0,1fr) 390px!important}
 .doc-viewer-with-chat>.doc-viewer-chat{width:390px!important;min-width:390px!important;max-width:390px!important;box-sizing:border-box}
 @media(max-width:900px){.doc-viewer-with-chat>.doc-viewer-chat{width:auto!important;min-width:0!important;max-width:none!important}}
+.doc-chat-slide-original{display:block;width:100%;height:auto;border-radius:10px;border:1px solid #e4d8c3;background:#26221d}

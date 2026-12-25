@@ -31,7 +31,10 @@ Quy trình sử dụng:
 
 1. Tạo môn học.
 2. Tải tài liệu theo tuần hoặc chương (PDF, DOCX, PPT/PPTX, ảnh, text và mã nguồn).
-   Tài liệu PPT/PPTX xem được từng slide (nội dung và ảnh) ngay trong ứng dụng, kèm panel chat hỏi về chính tài liệu/trang/slide đang xem.
+   Tài liệu PPT/PPTX xem được ảnh slide gốc ngay trong ứng dụng (ứng dụng tự
+   render bằng Microsoft PowerPoint hoặc LibreOffice trên máy, nếu có; nếu
+   không sẽ hiển thị bản dựng lại kèm ghi chú), kèm panel chat hỏi về chính
+   tài liệu/trang/slide đang xem.
 3. Chọn phạm vi và tạo nội dung trong từng mô-đun.
 4. Ôn tập, luyện bài và kiểm tra tiến độ.
 

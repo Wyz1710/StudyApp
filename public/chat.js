@@ -322,10 +322,46 @@
         }
       }
       if (source.kind === "ppt" || source.kind === "pptx") {
+        // Ưu tiên ảnh slide gốc đã render (PowerPoint/LibreOffice); chưa có
+        // thì chờ render một lúc, vẫn không được mới hiện bản dựng lại.
+        var showOriginal = function (render, mat) {
+          var idx = (source.page || 1) - 1;
+          if (!render || render.status !== "ready" || !render.images || !render.images[idx]) return false;
+          content.textContent = "";
+          var img = document.createElement("img");
+          img.className = "doc-chat-slide-original";
+          img.alt = pageLabel + " (bản gốc)";
+          img.src = render.images[idx];
+          content.appendChild(img);
+          if (mat && mat.fileUrl) {
+            var a = el("a", "doc-chat-download", T.download);
+            a.href = mat.fileUrl; a.download = source.materialName || "";
+            content.appendChild(a);
+          }
+          return true;
+        };
+        var waitRender = function (attempt) {
+          return api("getSlideRender", { id: source.materialId }).then(function (render) {
+            if (render && render.status === "rendering" && attempt < 40 && overlay.isConnected) {
+              content.textContent = "Đang render slide gốc…"
+                + (render.total ? " (" + Math.min(render.done || 0, render.total) + "/" + render.total + ")" : "");
+              return new Promise(function (resolve) { setTimeout(resolve, 1200); })
+                .then(function () { return waitRender(attempt + 1); });
+            }
+            return render;
+          }).catch(function () { return null; });
+        };
         Promise.all([
-          api("getSlidePreview", { id: source.materialId }),
+          waitRender(0),
           api("getMaterial", { id: source.materialId }).catch(function () { return null; })
         ]).then(function (res) {
+          if (showOriginal(res[0], res[1])) return null;
+          return Promise.all([
+            api("getSlidePreview", { id: source.materialId }),
+            Promise.resolve(res[1])
+          ]);
+        }).then(function (res) {
+          if (!res) return;
           var preview = res[0], mat = res[1];
           var slide = preview.slides && preview.slides[(source.page || 1) - 1];
           if (!slide) { showText(mat && mat.pages, mat && mat.fileUrl); return; }

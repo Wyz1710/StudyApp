@@ -878,21 +878,86 @@ function Materials({ course, weeks, materials, notify }: {
   );
 }
 
-/* Trình xem slide PPT/PPTX trong tab File gốc: sân khấu 16:9, prev/next,
-   thumbnail. Dữ liệu từ getSlidePreview (server trích lại từ file gốc). */
+/* Trình xem slide PPT/PPTX trong tab File gốc: ưu tiên ảnh slide gốc do
+   server render bằng PowerPoint/LibreOffice (getSlideRender); máy không có
+   bộ render thì hiện bản dựng lại (getSlidePreview) kèm ghi chú rõ ràng. */
 function SlideViewer({ materialId }: { materialId: number }) {
   const [preview, setPreview] = useState<any>(null);
+  const [render, setRender] = useState<any>(null);
+  const [banner, setBanner] = useState("");
   const [error, setError] = useState("");
   const [current, setCurrent] = useState(0);
   useEffect(() => {
     let alive = true;
-    api.getSlidePreview({ id: materialId })
-      .then((r: any) => { if (alive) setPreview(r); })
-      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : "Không xem được slide."); });
-    return () => { alive = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fallback = (message: string) => {
+      setBanner(message);
+      api.getSlidePreview({ id: materialId })
+        .then((r: any) => { if (alive) setPreview(r); })
+        .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : "Không xem được slide."); });
+    };
+    const poll = () => {
+      api.getSlideRender({ id: materialId })
+        .then((r: any) => {
+          if (!alive) return;
+          if (r.status === "ready" && r.images?.length) { setRender(r); return; }
+          if (r.status === "rendering") {
+            setBanner(`Đang render slide gốc${r.engine ? ` bằng ${r.engine}` : ""}…`
+              + (r.total ? ` (${Math.min(r.done || 0, r.total)}/${r.total} slide)` : ""));
+            timer = setTimeout(poll, 1200);
+            return;
+          }
+          fallback(r.status === "error"
+            ? `Bản dựng lại — render slide gốc thất bại: ${r.message || "lỗi không rõ"}.`
+            : (r.message || "Bản dựng lại — cài PowerPoint hoặc LibreOffice để xem slide gốc."));
+        })
+        .catch((e: unknown) => {
+          if (alive) fallback(`Bản dựng lại — không gọi được bộ render slide gốc (${e instanceof Error ? e.message : "lỗi không rõ"}).`);
+        });
+    };
+    poll();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
   }, [materialId]);
   if (error) return <div className="slide-viewer-msg error">{error}</div>;
-  if (!preview) return <div className="slide-viewer-msg">Đang tải bản xem slide…</div>;
+  if (render) {
+    const images: string[] = render.images;
+    const idx = Math.min(current, images.length - 1);
+    return (
+      <div className="slide-viewer" tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") setCurrent((c) => Math.max(0, c - 1));
+          if (e.key === "ArrowRight") setCurrent((c) => Math.min(images.length - 1, c + 1));
+        }}>
+        <div className="slide-viewer-bar">
+          <button type="button" className="slide-nav-btn" disabled={idx === 0}
+            onClick={() => setCurrent(idx - 1)}>← Trước</button>
+          <span className="slide-count">Slide {idx + 1}/{render.totalSlides || images.length}</span>
+          <span className="slide-original-badge">Slide gốc{render.engine ? ` · ${render.engine}` : ""}</span>
+          <span className="slide-hint">Bấm thumbnail hoặc dùng phím ← → để chuyển slide</span>
+          <button type="button" className="slide-nav-btn" disabled={idx >= images.length - 1}
+            onClick={() => setCurrent(idx + 1)}>Sau →</button>
+        </div>
+        <div className="slide-stage slide-stage-original"
+          style={render.width && render.height
+            ? { aspectRatio: `${render.width} / ${render.height}` } : undefined}>
+          <img className="slide-original-img" alt={`Slide ${idx + 1} (bản gốc)`} src={images[idx]} />
+        </div>
+        {images.length > 1 && (
+          <div className="slide-thumbs">
+            {images.map((src, i) => (
+              <button key={i} type="button" aria-label={`Mở slide ${i + 1}`}
+                className={`slide-thumb slide-thumb-original${i === idx ? " active" : ""}`}
+                onClick={() => setCurrent(i)}>
+                <img alt="" loading="lazy" src={src} />
+                <span className="slide-thumb-no">SLIDE {i + 1}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (!preview) return <div className="slide-viewer-msg">{banner || "Đang render slide gốc…"}</div>;
   const slides = preview.slides ?? [];
   if (!slides.length) return <div className="slide-viewer-msg error">File không có slide nào để hiển thị.</div>;
   const slide = slides[Math.min(current, slides.length - 1)];
@@ -906,6 +971,7 @@ function SlideViewer({ materialId }: { materialId: number }) {
         if (e.key === "ArrowLeft") setCurrent((c) => Math.max(0, c - 1));
         if (e.key === "ArrowRight") setCurrent((c) => Math.min(slides.length - 1, c + 1));
       }}>
+      {banner && <div className="slide-fallback-banner">{banner}</div>}
       <div className="slide-viewer-bar">
         <button type="button" className="slide-nav-btn" disabled={current === 0}
           onClick={() => setCurrent(current - 1)}>← Trước</button>

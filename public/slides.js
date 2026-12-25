@@ -1,8 +1,9 @@
 /* Trình xem slide PPT/PPTX trong tab "File gốc".
-   App chính chỉ hiện nút tải file gốc cho PPT/PPTX; script này gắn viewer
-   slide (16:9, prev/next, thumbnail) lên trên nút tải đó. Dữ liệu lấy từ
-   action getSlidePreview (server trích lại từ file gốc đã lưu, có cache),
-   nên file upload từ bản cũ vẫn xem được. */
+   Ưu tiên ảnh slide GỐC do server render bằng Microsoft PowerPoint hoặc
+   LibreOffice trên máy người dùng (action getSlideRender, có cache theo
+   hash file). Máy không có bộ render hoặc render lỗi thì hiện bản dựng
+   lại text+ảnh (getSlidePreview) kèm ghi chú rõ ràng, không giả vờ là gốc.
+   File upload từ bản cũ vẫn render được khi mở. */
 (function () {
   "use strict";
 
@@ -13,11 +14,11 @@
     return node;
   }
 
-  async function fetchPreview(blobKey) {
+  async function fetchAction(action, args) {
     const res = await fetch("/actions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "getSlidePreview", args: { blobKey } }),
+      body: JSON.stringify({ action, args }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
@@ -31,13 +32,105 @@
     return first || `Slide ${index + 1}`;
   }
 
-  function renderViewer(root, preview) {
+  /* ---------- Viewer ảnh slide gốc ---------- */
+  function renderOriginalViewer(root, render) {
+    const images = render.images || [];
+    let current = 0;
+    let zoomed = false;
+    root.textContent = "";
+    root.classList.add("slide-viewer");
+    root.tabIndex = 0;
+    root.setAttribute("aria-label", `Xem slide gốc ${render.name || ""}`);
+
+    const bar = el("div", "slide-viewer-bar");
+    const prev = el("button", "slide-nav-btn", "← Trước");
+    prev.type = "button";
+    const count = el("span", "slide-count", "");
+    const badge = el("span", "slide-original-badge",
+      `Slide gốc${render.engine ? ` · ${render.engine}` : ""}`);
+    const hint = el("span", "slide-hint", "Bấm thumbnail hoặc dùng phím ← → để chuyển slide");
+    const zoomBtn = el("button", "slide-nav-btn", "Phóng to");
+    zoomBtn.type = "button";
+    const next = el("button", "slide-nav-btn", "Sau →");
+    next.type = "button";
+    bar.append(prev, count, badge, hint, zoomBtn, next);
+
+    const stage = el("div", "slide-stage slide-stage-original");
+    if (render.width && render.height) {
+      stage.style.aspectRatio = `${render.width} / ${render.height}`;
+    }
+    const stageImg = document.createElement("img");
+    stageImg.className = "slide-original-img";
+    stageImg.alt = "";
+    stage.appendChild(stageImg);
+    stage.title = "Bấm để phóng to / thu về vừa khung";
+    stage.addEventListener("click", () => setZoom(!zoomed));
+
+    const thumbs = el("div", "slide-thumbs");
+    const thumbBtns = images.map((src, i) => {
+      const btn = el("button", "slide-thumb slide-thumb-original");
+      btn.type = "button";
+      btn.setAttribute("aria-label", `Mở slide ${i + 1}`);
+      const img = document.createElement("img");
+      img.alt = "";
+      img.loading = "lazy";
+      img.src = src;
+      btn.appendChild(img);
+      btn.appendChild(el("span", "slide-thumb-no", `SLIDE ${i + 1}`));
+      btn.addEventListener("click", () => show(i));
+      thumbs.appendChild(btn);
+      return btn;
+    });
+
+    function setZoom(value) {
+      zoomed = value;
+      stage.classList.toggle("zoomed", zoomed);
+      zoomBtn.textContent = zoomed ? "Vừa khung" : "Phóng to";
+      if (!zoomed) { stage.scrollTop = 0; stage.scrollLeft = 0; }
+    }
+    zoomBtn.addEventListener("click", () => setZoom(!zoomed));
+
+    function show(index) {
+      current = Math.max(0, Math.min(images.length - 1, index));
+      count.textContent = `Slide ${current + 1}/${render.totalSlides || images.length}`;
+      prev.disabled = current === 0;
+      next.disabled = current >= images.length - 1;
+      thumbBtns.forEach((btn, i) => btn.classList.toggle("active", i === current));
+      const activeThumb = thumbBtns[current];
+      if (activeThumb) activeThumb.scrollIntoView({ block: "nearest", inline: "nearest" });
+      stageImg.src = images[current];
+      stageImg.alt = `Slide ${current + 1} (bản gốc)`;
+      setZoom(false);
+      // Tải trước slide kế để chuyển slide không chờ.
+      if (images[current + 1]) { const pre = new Image(); pre.src = images[current + 1]; }
+    }
+
+    prev.addEventListener("click", () => show(current - 1));
+    next.addEventListener("click", () => show(current + 1));
+    root.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft") { event.preventDefault(); show(current - 1); }
+      if (event.key === "ArrowRight") { event.preventDefault(); show(current + 1); }
+    });
+
+    root.append(bar, stage);
+    if (images.length > 1) root.appendChild(thumbs);
+    if (render.truncated) {
+      root.appendChild(el("p", "slide-viewer-note",
+        `Chỉ render ${images.length} slide đầu trong tổng số ${render.totalSlides} slide để tránh quá tải. Tải file gốc để xem đầy đủ.`));
+    }
+    show(0);
+  }
+
+  /* ---------- Viewer dựng lại (fallback) ---------- */
+  function renderViewer(root, preview, bannerText) {
     const slides = preview.slides || [];
     let current = 0;
     root.textContent = "";
     root.classList.add("slide-viewer");
     root.tabIndex = 0;
     root.setAttribute("aria-label", `Xem slide ${preview.name || ""}`);
+
+    if (bannerText) root.appendChild(el("div", "slide-fallback-banner", bannerText));
 
     const bar = el("div", "slide-viewer-bar");
     const prev = el("button", "slide-nav-btn", "← Trước");
@@ -131,23 +224,20 @@
     show(0);
   }
 
-  function attach(anchor) {
-    const container = anchor.parentElement;
-    if (!container || container.querySelector(".slide-viewer, .slide-viewer-msg")) return;
-    let blobKey = "";
-    try { blobKey = decodeURIComponent(new URL(anchor.href).pathname.replace(/^\/files\//, "")); }
-    catch { return; }
-    if (!/\.pptx?$/i.test(blobKey)) return;
-    const root = el("div", "slide-viewer-msg", "Đang tải bản xem slide…");
-    container.insertBefore(root, anchor);
-    fetchPreview(blobKey)
+  function showFallback(root, blobKey, bannerText, anchor) {
+    fetchAction("getSlidePreview", { blobKey })
       .then((preview) => {
         if (!preview.slides || !preview.slides.length) {
           root.className = "slide-viewer-msg error";
           root.textContent = "File không có slide nào để hiển thị. Hãy tải file gốc về kiểm tra.";
           return;
         }
-        renderViewer(root, preview);
+        renderViewer(root, preview, bannerText);
+        // Cho phép thử render lại (ví dụ vừa cài LibreOffice xong).
+        const retry = el("button", "slide-nav-btn slide-render-retry", "Thử render slide gốc");
+        retry.type = "button";
+        retry.addEventListener("click", () => { root.remove(); attach(anchor, true); });
+        root.appendChild(retry);
       })
       .catch((error) => {
         root.className = "slide-viewer-msg error";
@@ -156,9 +246,66 @@
         const retry = el("button", "slide-nav-btn", "Thử lại");
         retry.type = "button";
         retry.style.marginLeft = "10px";
-        retry.addEventListener("click", () => { root.remove(); attach(anchor); });
+        retry.addEventListener("click", () => { root.remove(); attach(anchor, true); });
         root.appendChild(retry);
       });
+  }
+
+  function pollRender(root, blobKey, anchor, retry, startedAt) {
+    fetchAction("getSlideRender", { blobKey, retry: Boolean(retry) })
+      .then((render) => {
+        if (!root.isConnected) return; // modal đã đóng
+        if (render.status === "ready" && render.images && render.images.length) {
+          renderOriginalViewer(root, render);
+          return;
+        }
+        if (render.status === "rendering") {
+          root.className = "slide-viewer-msg slide-rendering";
+          root.textContent = "";
+          const progress = render.total
+            ? ` (${Math.min(render.done || 0, render.total)}/${render.total} slide)` : "";
+          root.appendChild(el("div", "",
+            `Đang render slide gốc${render.engine ? ` bằng ${render.engine}` : ""}…${progress}`));
+          root.appendChild(el("div", "slide-rendering-sub",
+            "Lần đầu mở file sẽ lâu hơn một chút; các lần sau lấy từ bộ nhớ đệm."));
+          if (render.total) {
+            const track = el("div", "slide-render-progress");
+            const fill = el("div", "slide-render-progress-fill");
+            fill.style.width = `${Math.round(100 * Math.min(render.done || 0, render.total) / render.total)}%`;
+            track.appendChild(fill);
+            root.appendChild(track);
+          }
+          if (Date.now() - startedAt > 15 * 60 * 1000) {
+            showFallback(root, blobKey,
+              "Bản dựng lại — render slide gốc quá lâu nên đã dừng chờ. Bấm “Thử render slide gốc” để thử lại.", anchor);
+            return;
+          }
+          setTimeout(() => { if (root.isConnected) pollRender(root, blobKey, anchor, false, startedAt); }, 1200);
+          return;
+        }
+        // unavailable / error: hiện bản dựng lại, ghi rõ lý do.
+        const banner = render.status === "error"
+          ? `Bản dựng lại — render slide gốc thất bại: ${render.message || "lỗi không rõ"}. Cài PowerPoint hoặc LibreOffice rồi bấm “Thử render slide gốc”, hoặc tải file gốc về mở.`
+          : (render.message || "Bản dựng lại — cài PowerPoint hoặc LibreOffice để xem slide gốc.");
+        showFallback(root, blobKey, banner, anchor);
+      })
+      .catch((error) => {
+        if (!root.isConnected) return;
+        showFallback(root, blobKey,
+          `Bản dựng lại — không gọi được bộ render slide gốc (${error.message || "lỗi không rõ"}).`, anchor);
+      });
+  }
+
+  function attach(anchor, retry) {
+    const container = anchor.parentElement;
+    if (!container || container.querySelector(".slide-viewer, .slide-viewer-msg")) return;
+    let blobKey = "";
+    try { blobKey = decodeURIComponent(new URL(anchor.href).pathname.replace(/^\/files\//, "")); }
+    catch { return; }
+    if (!/\.pptx?$/i.test(blobKey)) return;
+    const root = el("div", "slide-viewer-msg", "Đang render slide gốc…");
+    container.insertBefore(root, anchor);
+    pollRender(root, blobKey, anchor, retry, Date.now());
   }
 
   function scan() {
@@ -166,7 +313,7 @@
       if (anchor.closest('.doc-chat-modal')) return; // chat tự hiện đúng slide nguồn
       if (/Tải file gốc/.test(anchor.textContent || "")
         && (/\.pptx?\b/i.test(anchor.textContent || "") || /\.pptx?($|[?#])/i.test(anchor.getAttribute("href") || ""))) {
-        attach(anchor);
+        attach(anchor, false);
       }
     });
   }

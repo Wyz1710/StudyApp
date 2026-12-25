@@ -76,3 +76,37 @@
   .slide-stage-images img { max-height: 220px; }
   .slide-thumb { flex-basis: 108px; }
 }
+
+/* Ảnh slide gốc render bằng PowerPoint/LibreOffice */
+.slide-original-badge {
+  font-size: 12px; font-weight: 700; color: #166534; background: #dcfce7;
+  border: 1px solid #86efac; border-radius: 999px; padding: 2px 10px;
+  white-space: nowrap;
+}
+.slide-stage-original {
+  padding: 0; display: block; overflow: auto; background: #26221d;
+  border-top: 1px solid var(--border, #ddd6c8); cursor: zoom-in;
+}
+.slide-stage-original.zoomed { cursor: zoom-out; }
+.slide-original-img {
+  display: block; width: 100%; height: auto; user-select: none;
+}
+.slide-stage-original.zoomed .slide-original-img { width: 175%; max-width: none; }
+.slide-thumb-original img {
+  height: auto; aspect-ratio: 16 / 9; object-fit: cover; margin-bottom: 5px;
+}
+.slide-fallback-banner {
+  border: 1px solid #f59e0b; background: #fffbeb; color: #92400e;
+  border-radius: 8px; padding: 9px 12px; font-size: 13.5px; font-weight: 600;
+  margin-bottom: 10px; line-height: 1.45;
+}
+.slide-render-retry { margin-top: 10px; }
+.slide-rendering-sub { color: var(--dim, #6b675f); font-size: 13px; margin-top: 4px; }
+.slide-render-progress {
+  height: 8px; border-radius: 999px; background: #e7dfcf; margin-top: 12px;
+  overflow: hidden;
+}
+.slide-render-progress-fill {
+  height: 100%; background: var(--accent, #c2410c); border-radius: 999px;
+  transition: width .4s ease;
+}

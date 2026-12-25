@@ -3,6 +3,22 @@
 Định dạng dựa trên [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 Dự án áp dụng [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.6.4] - 2026-12-25
+
+### Đã thay đổi
+
+- Tab **File gốc** của PPT/PPTX nay hiển thị **ảnh slide gốc** đúng bố cục,
+  màu sắc, phông chữ và hình ảnh của tệp, thay cho bản dựng lại từ nội dung
+  trích xuất. Ứng dụng tự render từng slide thành ảnh bằng Microsoft
+  PowerPoint (nếu máy có cài) hoặc LibreOffice, lưu bộ nhớ đệm theo nội
+  dung tệp nên các lần mở sau hiển thị ngay; tệp đã tải lên từ phiên bản cũ
+  cũng được render khi mở. Thumbnail là ảnh slide thật, có nút phóng to và
+  chuyển slide bằng phím mũi tên; bấm nguồn trong chat mở đúng ảnh slide
+  gốc.
+- Nếu máy chưa cài PowerPoint hoặc LibreOffice, hoặc quá trình render thất
+  bại, ứng dụng hiển thị bản dựng lại kèm ghi chú rõ ràng và nút thử render
+  lại. Tệp không được gửi tới dịch vụ trực tuyến nào để render.
+
 ## [1.6.3] - 2026-12-25
 
 ### Đã thêm

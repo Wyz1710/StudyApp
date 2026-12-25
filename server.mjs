@@ -4,14 +4,14 @@
 // Ollama chạy cục bộ trên thiết bị người dùng.
 // Compiler: Wandbox (chính) + Codapi (dự phòng), cần mạng khi chạy code.
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, createReadStream, statSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createWriteStream, createReadStream, statSync, readdirSync, rmSync, copyFileSync, openSync, readSync, closeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { readFile } from "node:fs/promises";
-import { dirname, extname, join, normalize, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, extname, join, normalize, sep, delimiter } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { unzipSync, strFromU8 } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import { createMusic } from "./music.mjs";
@@ -33,7 +33,7 @@ try {
 
 const PORT = Number(process.env.PORT || 4173);
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
-const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.3";
+const APP_VERSION = process.env.STUDYAPP_VERSION || "1.6.4";
 const IS_DESKTOP = process.env.STUDYAPP_DESKTOP === "1";
 const PORTABLE_EXE = process.env.STUDYAPP_PORTABLE_EXE || "";
 // installed = cài bằng StudyApp-Setup (có installed.json cạnh exe),
@@ -1440,6 +1440,458 @@ function buildSlidePreview(m) {
 }
 
 
+/* ---- Render slide GỐC thành ảnh PNG ----
+   Ưu tiên Microsoft PowerPoint (COM qua PowerShell, chỉ Windows) vì đúng
+   bố cục/màu/font nhất; không có thì dùng LibreOffice (soffice) headless
+   xuất PNG từng slide. Ảnh cache theo hash nội dung file trong thư mục dữ
+   liệu của app; file đã upload từ bản cũ render khi mở. Máy không có cả
+   hai bộ render thì client hiện bản dựng lại kèm ghi chú rõ ràng. Không
+   gửi file đi dịch vụ online, không tải bộ render vài trăm MB âm thầm. */
+const SLIDE_RENDER_DIR = join(DATA_DIR, "slide-renders");
+mkdirSync(SLIDE_RENDER_DIR, { recursive: true });
+const SLIDE_RENDER_LIMITS = { slides: 200, width: 1600, perSlideTimeoutMs: 90_000,
+  totalTimeoutMs: 15 * 60_000, cacheBytes: 600 * 1024 * 1024, fileBytes: 64 * 1024 * 1024 };
+const slideRenderJobs = new Map(); // hash -> { status, done, total, engine, error, startedAt }
+
+function runProcess(cmd, args, { timeoutMs = 60_000, env = {}, onStdout = null } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cmd, args, { env: { ...process.env, ...env }, windowsHide: true });
+    } catch (e) {
+      resolve({ code: -1, stdout: "", stderr: String(e?.message ?? e), timedOut: false });
+      return;
+    }
+    let stdout = "", stderr = "", timedOut = false, settled = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (process.platform === "win32" && child.pid) {
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+        } else child.kill("SIGKILL");
+      } catch { /* tiến trình có thể đã thoát */ }
+    }, timeoutMs);
+    child.stdout?.on("data", (d) => {
+      const text = d.toString();
+      stdout = (stdout + text).slice(-200_000);
+      if (onStdout) { try { onStdout(text); } catch { /* bỏ qua */ } }
+    });
+    child.stderr?.on("data", (d) => { stderr = (stderr + d.toString()).slice(-200_000); });
+    child.on("error", (e) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: stderr || String(e?.message ?? e), timedOut });
+    });
+    child.on("close", (code) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      resolve({ code: code ?? -1, stdout, stderr, timedOut });
+    });
+  });
+}
+
+function findOnPath(names) {
+  const dirs = String(process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const dir of dirs) {
+    for (const name of names) {
+      for (const ext of exts) {
+        const candidate = join(dir, name + ext);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function libreOfficePath() {
+  if (process.env.STUDYAPP_SOFFICE && existsSync(process.env.STUDYAPP_SOFFICE)) {
+    return process.env.STUDYAPP_SOFFICE;
+  }
+  if (process.env.STUDYAPP_SOFFICE === "off") return null;
+  if (process.platform === "win32") {
+    const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"],
+      process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")].filter(Boolean);
+    for (const root of roots) {
+      const candidate = join(root, "LibreOffice", "program", "soffice.exe");
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return findOnPath(["soffice", "libreoffice"]);
+}
+
+let powerPointDetectCache = null;
+async function powerPointAvailable() {
+  if (process.platform !== "win32" || process.env.STUDYAPP_POWERPOINT === "off") return false;
+  if (powerPointDetectCache) return powerPointDetectCache;
+  powerPointDetectCache = (async () => {
+    const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
+    for (const root of roots) {
+      for (const ver of ["Office16", "Office15", "Office14"]) {
+        if (existsSync(join(root, "Microsoft Office", "root", ver, "POWERPNT.EXE"))
+          || existsSync(join(root, "Microsoft Office", ver, "POWERPNT.EXE"))) return true;
+      }
+    }
+    const reg = await runProcess("reg", ["query", "HKCR\\PowerPoint.Application\\CLSID", "/ve"],
+      { timeoutMs: 10_000 });
+    return reg.code === 0 && /\{[0-9A-Fa-f-]{36}\}/.test(reg.stdout);
+  })();
+  return powerPointDetectCache;
+}
+
+function pngSize(filePath) {
+  try {
+    const head = Buffer.alloc(33);
+    const fd = openSync(filePath, "r");
+    try { readSync(fd, head, 0, 33, 0); } finally { closeSync(fd); }
+    if (head.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") return null;
+    return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+  } catch { return null; }
+}
+
+function slideRenderMeta(hash) {
+  const dir = join(SLIDE_RENDER_DIR, hash);
+  try {
+    const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
+    if (!meta || !Number.isInteger(meta.renderedSlides) || meta.renderedSlides < 1) return null;
+    for (let i = 1; i <= meta.renderedSlides; i++) {
+      if (!existsSync(join(dir, `slide-${String(i).padStart(3, "0")}.png`))) return null;
+    }
+    return meta;
+  } catch { return null; }
+}
+
+function slideRenderReady(hash, meta, name) {
+  return { status: "ready", engine: meta.engine, name,
+    totalSlides: meta.totalSlides, renderedSlides: meta.renderedSlides,
+    truncated: meta.renderedSlides < meta.totalSlides,
+    width: meta.width, height: meta.height,
+    images: Array.from({ length: meta.renderedSlides },
+      (_, i) => `/slide-renders/${hash}/slide-${String(i + 1).padStart(3, "0")}.png`) };
+}
+
+function pruneSlideRenderCache(keepHash) {
+  try {
+    const entries = readdirSync(SLIDE_RENDER_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".tmp-"))
+      .map((e) => {
+        const dir = join(SLIDE_RENDER_DIR, e.name);
+        let bytes = 0;
+        for (const f of readdirSync(dir)) {
+          try { bytes += statSync(join(dir, f)).size; } catch { /* bỏ qua */ }
+        }
+        return { name: e.name, dir, bytes, mtime: statSync(dir).mtimeMs };
+      })
+      .sort((a, b) => a.mtime - b.mtime);
+    let total = entries.reduce((n, e) => n + e.bytes, 0);
+    for (const entry of entries) {
+      if (total <= SLIDE_RENDER_LIMITS.cacheBytes) break;
+      if (entry.name === keepHash) continue;
+      rmSync(entry.dir, { recursive: true, force: true });
+      total -= entry.bytes;
+    }
+  } catch { /* dọn cache lỗi không được làm hỏng render */ }
+}
+
+const POWERPOINT_RENDER_PS1 = [
+  "param([string]$InputPath, [string]$OutDir, [int]$Width, [int]$MaxSlides)",
+  "$ErrorActionPreference = 'Stop'",
+  "$pp = $null; $pres = $null",
+  "try {",
+  "  $pp = New-Object -ComObject PowerPoint.Application",
+  "  try { $pp.Visible = $false } catch {}",
+  "  try { $pp.DisplayAlerts = 1 } catch {}",
+  "  $pres = $pp.Presentations.Open($InputPath, $true, $false, $false)",
+  "  $count = [Math]::Min($pres.Slides.Count, $MaxSlides)",
+  "  $height = [int][Math]::Round($Width * $pres.PageSetup.SlideHeight / $pres.PageSetup.SlideWidth)",
+  "  Write-Output (\"TOTAL \" + $pres.Slides.Count + \" \" + $Width + \" \" + $height)",
+  "  for ($i = 1; $i -le $count; $i++) {",
+  "    $out = Join-Path $OutDir (\"slide-{0:d3}.png\" -f $i)",
+  "    $pres.Slides.Item($i).Export($out, 'PNG', $Width, $height)",
+  "    Write-Output (\"DONE \" + $i)",
+  "  }",
+  "} finally {",
+  "  if ($pres) { try { $pres.Close() } catch {} }",
+  "  if ($pp) { try { if ($pp.Presentations.Count -eq 0) { $pp.Quit() } } catch {} }",
+  "  if ($pres) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pres) }",
+  "  if ($pp) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pp) }",
+  "}",
+].join("\r\n");
+
+async function renderSlidesWithPowerPoint(job, inputPath, tmpDir, totalEstimate) {
+  const scriptPath = join(tmpDir, "render-slides.ps1");
+  writeFileSync(scriptPath, POWERPOINT_RENDER_PS1, "utf8");
+  let total = totalEstimate, width = SLIDE_RENDER_LIMITS.width, height = 0;
+  const result = await runProcess("powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
+      "-InputPath", inputPath, "-OutDir", tmpDir,
+      "-Width", String(SLIDE_RENDER_LIMITS.width),
+      "-MaxSlides", String(SLIDE_RENDER_LIMITS.slides)],
+    { timeoutMs: SLIDE_RENDER_LIMITS.totalTimeoutMs,
+      onStdout: (text) => {
+        for (const line of text.split(/\r?\n/)) {
+          const done = line.match(/^DONE (\d+)/);
+          if (done) job.done = Number(done[1]);
+          const head = line.match(/^TOTAL (\d+) (\d+) (\d+)/);
+          if (head) { total = Number(head[1]); width = Number(head[2]); height = Number(head[3]); job.total = Math.min(total, SLIDE_RENDER_LIMITS.slides); }
+        }
+      } });
+  if (result.timedOut) throw new Error("PowerPoint render quá lâu nên đã dừng. Hãy thử lại hoặc tải file gốc về mở.");
+  if (result.code !== 0) {
+    const detail = (result.stderr || result.stdout).trim().split(/\r?\n/).filter(Boolean).pop() ?? "";
+    throw new Error(`PowerPoint không render được file này${detail ? `: ${detail.slice(0, 300)}` : "."}`);
+  }
+  const rendered = Math.min(total || job.done, SLIDE_RENDER_LIMITS.slides);
+  if (!rendered) throw new Error("PowerPoint không xuất được slide nào từ file này.");
+  const size = pngSize(join(tmpDir, "slide-001.png"));
+  return { totalSlides: total || rendered, renderedSlides: rendered,
+    width: size?.width ?? width, height: size?.height ?? height };
+}
+
+async function renderSlidesWithLibreOffice(job, soffice, inputPath, tmpDir, totalEstimate, ext) {
+  // LibreOffice --convert-to png chỉ xuất slide đầu (PageRange bị bỏ qua với
+  // impress_png_Export), nên dùng macro Basic trong profile tạm riêng của
+  // app: mở file ẩn, xuất PNG từng DrawPage đúng tỉ lệ gốc. Macro chỉ chạy
+  // trong profile tạm này, không đụng cấu hình LibreOffice của người dùng.
+  const localInput = join(tmpDir, `input.${ext}`);
+  copyFileSync(inputPath, localInput);
+  const profileDir = join(tmpDir, "lo-profile");
+  const basicDir = join(profileDir, "user", "basic", "Standard");
+  mkdirSync(profileDir, { recursive: true });
+  // Khởi tạo profile tạm đầy đủ trước; chạy macro trên profile chưa khởi
+  // tạo có thể làm LibreOffice crash.
+  await runProcess(soffice,
+    ["--headless", "--norestore", "--nologo",
+      `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
+      "--terminate_after_init"],
+    { timeoutMs: 60_000, env: { HOME: tmpDir, SAL_DISABLE_OPENCL: "1" } });
+  mkdirSync(basicDir, { recursive: true });
+  const logPath = join(tmpDir, "render.log");
+  const basicStr = (value) => `"${String(value).replace(/"/g, '""')}"`;
+  const macro = [
+    "Sub LogMsg(s As String)",
+    "  Dim n As Integer",
+    "  n = FreeFile",
+    `  Open ${basicStr(logPath)} For Append As #n`,
+    "  Print #n, s",
+    "  Close #n",
+    "End Sub",
+    "Sub RenderSlides",
+    "  Dim oDoc As Object, oPages As Object, oPage As Object, oFilter As Object",
+    "  On Error Goto Fail",
+    "  Dim aProps(1) As New com.sun.star.beans.PropertyValue",
+    '  aProps(0).Name = "Hidden" : aProps(0).Value = True',
+    '  aProps(1).Name = "ReadOnly" : aProps(1).Value = True',
+    `  oDoc = StarDesktop.loadComponentFromURL(ConvertToURL(${basicStr(localInput)}), "_blank", 0, aProps())`,
+    "  If IsNull(oDoc) Then",
+    '    LogMsg("ERROR OPEN_FAILED")',
+    "    Exit Sub",
+    "  End If",
+    "  oPages = oDoc.DrawPages",
+    "  If oPages.Count = 0 Then",
+    '    LogMsg("ERROR OPEN_FAILED")',
+    "    oDoc.close(True)",
+    "    Exit Sub",
+    "  End If",
+    '  LogMsg("TOTAL " & oPages.Count)',
+    "  Dim i As Integer, count As Integer",
+    `  count = oPages.Count`,
+    `  If count > ${SLIDE_RENDER_LIMITS.slides} Then count = ${SLIDE_RENDER_LIMITS.slides}`,
+    "  Dim aFilterData(1) As New com.sun.star.beans.PropertyValue",
+    "  Dim aArgs(2) As New com.sun.star.beans.PropertyValue",
+    "  For i = 0 To count - 1",
+    "    oPage = oPages.getByIndex(i)",
+    "    If oPage.Width = 0 Then",
+    '      LogMsg("ERROR BAD_SIZE")',
+    "      oDoc.close(True)",
+    "      Exit Sub",
+    "    End If",
+    "    oFilter = createUnoService(\"com.sun.star.drawing.GraphicExportFilter\")",
+    "    oFilter.setSourceDocument(oPage)",
+    `    aFilterData(0).Name = "PixelWidth" : aFilterData(0).Value = CLng(${SLIDE_RENDER_LIMITS.width})`,
+    `    aFilterData(1).Name = "PixelHeight" : aFilterData(1).Value = CLng(${SLIDE_RENDER_LIMITS.width} * oPage.Height / oPage.Width)`,
+    '    aArgs(0).Name = "MediaType" : aArgs(0).Value = "image/png"',
+    `    aArgs(1).Name = "URL" : aArgs(1).Value = ConvertToURL(${basicStr(tmpDir)} & "/slide-" & Format(i + 1, "000") & ".png")`,
+    '    aArgs(2).Name = "FilterData" : aArgs(2).Value = aFilterData()',
+    "    oFilter.filter(aArgs())",
+    '    LogMsg("DONE " & (i + 1))',
+    "  Next i",
+    "  oDoc.close(True)",
+    '  LogMsg("OK")',
+    "  Exit Sub",
+    "  Fail:",
+    '  LogMsg("ERROR " & Error$)',
+    "  On Error Resume Next",
+    "  If Not IsNull(oDoc) Then oDoc.close(True)",
+    "End Sub",
+  ].join("\n");
+  const escapeXml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  writeFileSync(join(basicDir, "Module1.xba"),
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE script:module PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "module.dtd">\n'
+    + '<script:module xmlns:script="http://openoffice.org/2000/script" script:name="Module1" script:language="StarBasic">'
+    + escapeXml(macro) + "</script:module>\n", "utf8");
+  writeFileSync(join(basicDir, "script.xlb"),
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE library:library PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "library.dtd">\n'
+    + '<library:library xmlns:library="http://openoffice.org/2000/library" library:name="Standard" library:readonly="false" library:passwordprotected="false">\n'
+    + ' <library:element library:name="Module1"/>\n</library:library>\n', "utf8");
+  writeFileSync(join(profileDir, "user", "basic", "script.xlc"),
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE library:libraries PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "libraries.dtd">\n'
+    + '<library:libraries xmlns:library="http://openoffice.org/2000/library" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
+    + ' <library:library library:name="Standard" library:link="false"/>\n</library:libraries>\n', "utf8");
+
+  let total = totalEstimate || 0;
+  const readLog = () => {
+    try {
+      const text = readFileSync(logPath, "utf8");
+      for (const line of text.split(/\r?\n/)) {
+        const done = line.match(/^DONE (\d+)/);
+        if (done) job.done = Number(done[1]);
+        const head = line.match(/^TOTAL (\d+)/);
+        if (head) { total = Number(head[1]); job.total = Math.min(total, SLIDE_RENDER_LIMITS.slides); }
+      }
+      return text;
+    } catch { return ""; }
+  };
+  const poll = setInterval(readLog, 700);
+  let result;
+  try {
+    result = await runProcess(soffice,
+      ["--headless", "--norestore", "--nologo",
+        `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
+        "vnd.sun.star.script:Standard.Module1.RenderSlides?language=Basic&location=application"],
+      { timeoutMs: SLIDE_RENDER_LIMITS.totalTimeoutMs,
+        env: { HOME: tmpDir, SAL_DISABLE_OPENCL: "1" } });
+  } finally {
+    clearInterval(poll);
+  }
+  const log = readLog();
+  const errorLine = log.split(/\r?\n/).find((line) => line.startsWith("ERROR "));
+  if (result.timedOut) {
+    throw new Error("LibreOffice render slide gốc quá lâu nên đã dừng. Hãy thử lại hoặc tải file gốc về mở.");
+  }
+  if (errorLine) {
+    const code = errorLine.slice(6).trim();
+    const friendly = {
+      OPEN_FAILED: "LibreOffice không mở được file này (file hỏng hoặc có mật khẩu). Hãy kiểm tra file hoặc tải file gốc về mở.",
+      BAD_SIZE: "LibreOffice không đọc được kích thước slide (file hỏng hoặc có mật khẩu). Hãy kiểm tra file hoặc tải file gốc về mở.",
+    }[code];
+    throw new Error(friendly ?? `LibreOffice không render được file này: ${code}`);
+  }
+  if (!/^OK$/m.test(log)) {
+    const detail = (result.stderr || "").trim().split(/\r?\n/).filter(Boolean).pop() ?? "";
+    throw new Error(`LibreOffice không render được file này${detail ? `: ${detail.slice(0, 200)}` : "."}`);
+  }
+  const rendered = Math.min(total || job.done, SLIDE_RENDER_LIMITS.slides);
+  if (!rendered) throw new Error("LibreOffice không xuất được slide nào từ file này.");
+  const size = pngSize(join(tmpDir, "slide-001.png"));
+  if (!size) throw new Error("LibreOffice xuất ảnh slide không hợp lệ.");
+  return { totalSlides: total || rendered, renderedSlides: rendered,
+    width: size.width, height: size.height };
+}
+
+function countSlidesForRender(m, bytes) {
+  const pages = parseJson(m.pagesJson, []);
+  if (Array.isArray(pages) && pages.length) return pages.length;
+  try {
+    return m.kind === "pptx" ? extractPptxSlides(bytes).length
+      : extractPptSlides(bytes, false).length;
+  } catch { return 0; }
+}
+
+async function startSlideRender(m, hash, filePath, bytes) {
+  const job = { status: "rendering", done: 0, total: 0, engine: "", error: "",
+    startedAt: Date.now() };
+  slideRenderJobs.set(hash, job);
+  const tmpDir = join(SLIDE_RENDER_DIR, `.tmp-${hash}-${process.pid}`);
+  try {
+    const usePowerPoint = await powerPointAvailable();
+    const soffice = usePowerPoint ? null : libreOfficePath();
+    if (!usePowerPoint && !soffice) {
+      job.status = "unavailable";
+      job.error = "Máy chưa có Microsoft PowerPoint hoặc LibreOffice để render slide gốc.";
+      return job;
+    }
+    job.engine = usePowerPoint ? "Microsoft PowerPoint" : "LibreOffice";
+    const totalEstimate = countSlidesForRender(m, bytes);
+    job.total = Math.min(totalEstimate || 1, SLIDE_RENDER_LIMITS.slides);
+    rmSync(tmpDir, { recursive: true, force: true });
+    mkdirSync(tmpDir, { recursive: true });
+    const ext = m.kind === "pptx" ? "pptx" : "ppt";
+    const outcome = usePowerPoint
+      ? await renderSlidesWithPowerPoint(job, filePath, tmpDir, totalEstimate)
+      : await renderSlidesWithLibreOffice(job, soffice, filePath, tmpDir, totalEstimate, ext);
+    for (let i = 1; i <= outcome.renderedSlides; i++) {
+      if (!pngSize(join(tmpDir, `slide-${String(i).padStart(3, "0")}.png`))) {
+        throw new Error(`Ảnh render slide ${i} bị hỏng. Hãy thử render lại.`);
+      }
+    }
+    const meta = { engine: job.engine, totalSlides: outcome.totalSlides,
+      renderedSlides: outcome.renderedSlides, width: outcome.width,
+      height: outcome.height, createdAt: nowIso() };
+    writeFileSync(join(tmpDir, "meta.json"), JSON.stringify(meta, null, 2));
+    try { unlinkSync(join(tmpDir, "render-slides.ps1")); } catch { /* không có */ }
+    try { unlinkSync(join(tmpDir, "render.log")); } catch { /* không có */ }
+    try { unlinkSync(join(tmpDir, `input.${ext}`)); } catch { /* không có */ }
+    rmSync(join(tmpDir, "lo-profile"), { recursive: true, force: true });
+    const finalDir = join(SLIDE_RENDER_DIR, hash);
+    rmSync(finalDir, { recursive: true, force: true });
+    renameSync(tmpDir, finalDir);
+    job.status = "ready";
+    job.done = outcome.renderedSlides;
+    job.total = outcome.renderedSlides;
+    pruneSlideRenderCache(hash);
+  } catch (e) {
+    job.status = "error";
+    job.error = String(e?.message ?? e);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return job;
+}
+
+async function getSlideRenderState(m, { retry = false } = {}) {
+  if (!m.blobKey || /[\\/]/.test(m.blobKey)) {
+    return { status: "unavailable", name: m.name,
+      message: "Không còn file gốc để render slide. Đang hiện bản dựng lại từ text đã trích xuất." };
+  }
+  const filePath = join(FILES_DIR, m.blobKey);
+  if (!existsSync(filePath)) {
+    return { status: "unavailable", name: m.name,
+      message: "Không còn file gốc để render slide. Đang hiện bản dựng lại từ text đã trích xuất." };
+  }
+  const size = statSync(filePath).size;
+  if (size > SLIDE_RENDER_LIMITS.fileBytes) {
+    return { status: "unavailable", name: m.name,
+      message: "File gốc quá lớn để render slide trong app. Đang hiện bản dựng lại; hãy tải file gốc về mở bằng PowerPoint." };
+  }
+  const bytes = readFileSync(filePath);
+  const hash = createHash("sha256").update(bytes)
+    .update(`|slide-render-v1-${SLIDE_RENDER_LIMITS.width}`).digest("hex");
+  const meta = slideRenderMeta(hash);
+  if (meta) return slideRenderReady(hash, meta, m.name);
+  let job = slideRenderJobs.get(hash);
+  if (job?.status === "rendering") {
+    return { status: "rendering", name: m.name, engine: job.engine,
+      done: job.done, total: job.total };
+  }
+  if (job && (job.status === "error" || job.status === "unavailable") && !retry) {
+    return { status: job.status, name: m.name, engine: job.engine, message: job.error };
+  }
+  // Kiểm tra bộ render trước khi báo "đang render" để máy không có
+  // PowerPoint/LibreOffice nhận fallback ngay, không phải chờ poll.
+  if (!(await powerPointAvailable()) && !libreOfficePath()) {
+    return { status: "unavailable", name: m.name,
+      message: "Bản dựng lại — cài PowerPoint hoặc LibreOffice để xem slide gốc." };
+  }
+  job = { status: "rendering", done: 0, total: 0, engine: "", error: "", startedAt: Date.now() };
+  slideRenderJobs.set(hash, job);
+  startSlideRender(m, hash, filePath, bytes).catch(() => { /* lỗi đã ghi vào job */ });
+  const current = slideRenderJobs.get(hash);
+  return { status: "rendering", name: m.name, engine: current?.engine ?? "",
+    done: current?.done ?? 0, total: current?.total ?? 0 };
+}
+
+
 async function extractFile(name, mime, bytes) {
   const ext = (name.split(".").pop() ?? "").toLowerCase();
   try {
@@ -2765,6 +3217,16 @@ const actions = {
     return buildSlidePreview(m);
   },
 
+  async getSlideRender(args) {
+    const m = args.id != null ? find("materials", args.id)
+      : db.materials.find((x) => x.blobKey && x.blobKey === args.blobKey);
+    if (!m) throw new Error("Không tìm thấy tài liệu để xem slide. Hãy tải lại trang rồi thử lại.");
+    if (m.kind !== "ppt" && m.kind !== "pptx") {
+      throw new Error("Chỉ file PPT/PPTX mới xem được dạng slide.");
+    }
+    return getSlideRenderState(m, { retry: Boolean(args.retry) });
+  },
+
   async uploadMaterial(args) {
     let bytes;
     try { bytes = Buffer.from(args.dataBase64 ?? "", "base64"); } catch {
@@ -3650,6 +4112,21 @@ const server = createServer(async (req, res) => {
         sendJson(res, 200, { ok: true, data });
       } catch (e) {
         sendJson(res, 200, { ok: false, message: e?.message ?? String(e) });
+      }
+      return;
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/slide-renders/")) {
+      const match = url.pathname.match(/^\/slide-renders\/([a-f0-9]{64})\/(slide-\d{3}\.png)$/);
+      if (!match) { res.writeHead(400); res.end("Bad request"); return; }
+      const imgPath = join(SLIDE_RENDER_DIR, match[1], match[2]);
+      try {
+        const content = await readFile(imgPath);
+        res.writeHead(200, { "Content-Type": "image/png",
+          "Cache-Control": "private, max-age=86400" });
+        res.end(content);
+      } catch {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Không tìm thấy ảnh slide.");
       }
       return;
     }
